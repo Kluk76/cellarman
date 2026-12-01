@@ -4,14 +4,17 @@
 // and adjust the three things marked ADJUST below.
 //
 // The design it keeps, in order:
-//   1. a triage grid over the plan (no file is read) -> solo | mutation | full
-//   2. the graph is asked whether a file of the lot is "hot" (many dependents)
+//   1. a triage grid over the plan (no file is read) -> solo | mutation | full; given by the
+//      orchestrator in args.decision (no agent), else a cheap Haiku agent
+//   2. the graph is asked whether a file of the lot is "hot" (many dependents); decided in plain
+//      JS (no agent) when no file of the lot is one the graph extractors read, else a Haiku agent
 //   3. the build runs in an isolated git worktree and COMMITS NOTHING
 //   4. a mutation verifier ALWAYS runs (unless triage said solo and nothing is hot):
 //      a green test proves nothing until it has been seen to fail on the defect it guards
 //   5. a second, read-only reviewer is added when triage says so, OR when a file of the
 //      lot is hot in the graph, OR when the graph measured nothing (default = add it)
-//   6. a synthesis re-checks every finding itself and returns a structured verdict
+//   6. the synthesis is plain JS (no agent) when ONE verifier ran; with two, a Sonnet agent
+//      de-duplicates and proposes fixes WITHOUT replaying mutations (verifier and re-check do)
 //   7. ONE bounded fix round: a Sonnet agent fixes the confirmed findings in the SAME
 //      worktree, then a read-only agent re-applies each original mutation (it must now
 //      go red) and re-runs the whole test suite. Never a second round; what is left
@@ -22,21 +25,30 @@
 // ADJUST 3: the build and verifier prompts say "the project's linters and pre-commit
 //           hook"; name your real commands there if you want them run verbatim.
 //
+// 01-12 (speed/cost at EQUAL quality, measured on 9 lots: 6-8 agents, 4-60 min, 400k-990k tokens each): cut the
+// DUPLICATES and side agents, never the verification. Triage from args.decision; graph decided in JS outside the
+// languages the graph reads; synthesis in JS for one verifier (it used to re-run each mutation: triple proof with
+// the verifier and the re-check); re-check on Sonnet; mutants run against the lot's own tests only, tests on a
+// shared database one at a time; full_suite_green = no REGRESSION against origin/main (a test already red there
+// goes in preexisting_red). The mutation verifier and the reviewer stay on the default (strongest) model, unchanged.
+//
 // This file is NOT executed by the kit's test suite; only its decision logic was
 // checked by hand (see CHANGELOG 0.4.1 and 0.4.2). Treat the prompts as a starting point.
 //
-// args = { lot: 'short name', plan: '<the PM plan, pasted as is>', files?: ['src/a.ext', ...] }
+// args = { lot: 'short name', plan: '<the PM plan, pasted as is>', files?: ['src/a.ext', ...],
+//          decision?: 'solo' | 'mutation' | 'full', answers?: [...] }
+// The orchestrator knows the plan: it SHOULD pass args.decision (and optionally args.answers). Then no triage agent runs.
 
 export const meta = {
   name: 'lot',
-  description: 'One planned lot: triage grid, build in an isolated worktree, mutation verifier, optional second reviewer, synthesis, one Sonnet fix round with a targeted mutation re-check; stops before commit',
-  whenToUse: 'A lot already planned by the PM agent (plan pasted in args.plan), claim taken. Useful when a mistake would be SILENT (access, derived data, a file loaded everywhere). Not for styling or a one-line fix.',
+  description: 'One planned lot: triage (given by the orchestrator, else Haiku), graph (JS or Haiku), build in an isolated worktree (Sonnet), mutation verifier + optional second reviewer (default model), synthesis (plain JS for one verifier, Sonnet for two), one Sonnet fix round with a targeted Sonnet mutation re-check; stops before commit',
+  whenToUse: 'A lot already planned by the PM agent (plan pasted in args.plan), claim taken. The orchestrator should pass args.decision (solo | mutation | full, optional args.answers) so no triage agent runs. Useful when a mistake would be SILENT (access, derived data, a file loaded everywhere). Not for styling or a one-line fix.',
   phases: [
-    { title: 'Triage', detail: 'five-question grid -> solo / mutation / full; then the graph measures whether a file of the lot is hot (second reviewer too)' },
+    { title: 'Triage', detail: 'args.decision from the orchestrator = no agent, else five-question grid (Haiku) -> solo / mutation / full; graph decided in JS outside PHP-like readable files, else measured (Haiku): a hot file adds the second reviewer', model: 'haiku' },
     { title: 'Build', detail: 'isolated worktree, project linters and pre-commit hook, no commit', model: 'sonnet' },
-    { title: 'Verify', detail: 'mutation always; one merged reviewer when risk or hot file' },
-    { title: 'Synthesis', detail: 're-checked findings as structured data, verdict, what the builder missed' },
-    { title: 'Fix', detail: 'one bounded Sonnet round in the same worktree, then mutation re-check and the full test suite', model: 'sonnet' },
+    { title: 'Verify', detail: 'mutation always (against the lot\'s own tests); one merged reviewer when risk or hot file; default model' },
+    { title: 'Synthesis', detail: 'one verifier = plain JS, no agent; two = Sonnet de-duplicates and proposes fixes, replays nothing; verdict, what the builder missed', model: 'sonnet' },
+    { title: 'Fix', detail: 'one bounded Sonnet round in the same worktree, then mutation re-check (Sonnet) and the full test suite (no regression against origin/main)', model: 'sonnet' },
   ],
 }
 
@@ -55,7 +67,13 @@ const KIT = 'claude-brain/pm-kit'
 const PROFILE = 'claude-brain/pm-kit/profiles/example.conf'
 
 phase('Triage')
-const triage = await agent(
+// Pure decision: the orchestrator knows the plan, so it passes args.decision (+ args.answers) and no triage agent runs.
+function triageFromArgs(a) {
+  if (!a || !['solo', 'mutation', 'full'].includes(a.decision)) return null
+  return { decision: a.decision, answers: Array.isArray(a.answers) ? a.answers : [], source: 'orchestrator' }
+}
+let triage = triageFromArgs(args)
+if (!triage) triage = await agent(
   `Apply this grid to the plan below without reading any file. For each question answer yes/no plus one sentence taken from the plan.
 Q1 does the lot touch 3 or more domains (storage, UI, access control, derived data, scheduled jobs)?
 Q2 would a mistake be SILENT (a quiet permission denial, a silent downgrade, shifted ranking, wrong but self-consistent data, an error only at run time)?
@@ -66,7 +84,7 @@ Decision: no yes among Q1-Q4 => "solo"; Q2 without Q1 or Q3 => "mutation"; (Q1 o
 
 PLAN:
 ${PLAN}`,
-  { label: 'triage', phase: 'Triage', effort: 'low', schema: {
+  { label: 'triage', phase: 'Triage', model: 'haiku', effort: 'low', schema: {
     type: 'object',
     properties: {
       answers: { type: 'array', items: { type: 'object', properties: { q: { type: 'string' }, yes: { type: 'boolean' }, why: { type: 'string' } }, required: ['q', 'yes', 'why'] } },
@@ -74,7 +92,7 @@ ${PLAN}`,
     },
     required: ['answers', 'decision'],
   } })
-log(`Triage: ${triage.decision}`)
+log(`Triage: ${triage.decision}${triage.source ? ' (given by the orchestrator, no agent)' : ''}`)
 
 // Pure decision: triage x graph measurement -> which verifiers run.
 // When the graph measured nothing, the default is to ADD the reviewer.
@@ -117,8 +135,42 @@ function fixIntegrity(fix, recheck, buildStaged) {
   return problems
 }
 
+// ADJUST 4: GRAPH_EXT = the file kinds your profile's graph extractors read. When no file of the lot is one of
+// them (or the list is empty), "not measured" is decided here, with no agent.
+const GRAPH_EXT = /\.(php|js|ts)$/i
+const GRAPH_SKIP = /(^|\/)(tests?|spec)\//
+function graphPlan(files) {
+  const fl = Array.isArray(files) ? files : []
+  const needAgent = fl.some(f => GRAPH_EXT.test(f) && !GRAPH_SKIP.test(f))
+  if (needAgent) return { needAgent, graph: null }
+  return { needAgent, graph: { measured: false, hot_files: [], unmeasured: fl.map(file => ({ file, rc: -1, why: 'known blind spot (no graph extractor reads this kind of file)' })) } }
+}
+
+// Plain-JS synthesis when ONE verifier ran: the verifier already gives the exact mutation and its output, and the
+// re-check replays it afterwards. No report at all (verifier died) => null (never 'ready'). A missing verifier => 'needs_fixes'.
+function soloSynthesis(reviews, expected) {
+  if (!Array.isArray(reviews) || reviews.length === 0) return null
+  const all = reviews.flatMap(r => Array.isArray(r.findings) ? r.findings : [])
+  const confirmed = all.filter(f => f.severity === 'blocking' || f.severity === 'should-fix').map(f => {
+    const c = { severity: f.severity, file: f.file, claim: f.claim, evidence: f.evidence, fix: 'deduce from claim + evidence' }
+    if (Number.isInteger(f.line)) c.line = f.line
+    return c
+  })
+  const pre = reviews.flatMap(r => Array.isArray(r.preexisting_red) ? r.preexisting_red : [])
+  const incomplete = Number.isInteger(expected) && reviews.length < expected
+  const verdict = (confirmed.length || incomplete) ? 'needs_fixes' : 'ready'
+  const lines = [`verdict: ${verdict} (plain-JS synthesis, ${reviews.length} verifier)`]
+  if (incomplete) lines.push(`WARNING incomplete verification: ${reviews.length}/${expected} report(s) - a verifier died`)
+  for (const c of confirmed) lines.push(`- ${c.severity} ${c.file}${c.line ? ':' + c.line : ''}: ${c.claim}`)
+  if (pre.length) lines.push(`tests already red the same way on origin/main (pre-existing): ${pre.join('; ')}`)
+  return { verdict, confirmed, refuted: [], missed_by_builder: confirmed.map(c => c.claim), report: lines.join('\n') }
+}
+
 let graph = null
-if (triage.decision !== 'full' && Array.isArray(args.files) && args.files.length) {
+if (triage.decision !== 'full') {
+  const gp = graphPlan(args.files)
+  graph = gp.graph
+  if (gp.needAgent) {
   graph = await agent(
     `Measure whether a file of the lot is among the most depended-on files of the repository. You read NO source file.
 1. Read N from the profile with a plain grep: grep '^PF_GRAPH_HOT_RANK_N=' ${PROFILE} (a file is hot when it is in the top N by in-degree).
@@ -128,7 +180,7 @@ if (triage.decision !== 'full' && Array.isArray(args.files) && args.files.length
    Files no extractor reads (tests, generated code, files of a kind the profile has no extractor for) are NOT measured by definition: list them as unmeasured without calling the graph.
 4. measured = true only if at least one file was measured (rc 0). If rank itself exits non-zero, measured = false.
 Files of the lot (args.files): ${args.files.join(' ')}`,
-    { label: 'graph', phase: 'Triage', effort: 'low', schema: {
+    { label: 'graph', phase: 'Triage', model: 'haiku', effort: 'low', schema: {
       type: 'object',
       properties: {
         measured: { type: 'boolean' },
@@ -137,6 +189,7 @@ Files of the lot (args.files): ${args.files.join(' ')}`,
       },
       required: ['measured', 'hot_files', 'unmeasured'],
     } })
+  }
 }
 const plan = reviewPlan(triage.decision, graph)
 log(`Graph: ${graph ? (graph.measured ? 'measured' : 'nothing measured') : 'not measured (no files, or the agent died)'}; hot=${graph && graph.hot_files ? graph.hot_files.length : 0}; unmeasured=${graph && graph.unmeasured ? graph.unmeasured.length : 'all'} => ${plan.early ? 'solo, no verifier' : 'verifiers: ' + plan.keys.join('+')}`)
@@ -149,6 +202,8 @@ Hard constraints:
 - You COMMIT nothing, push nothing, deploy nothing; no shared database or remote host is touched; a migration in the plan stays a draft and is not applied.
 - You modify only the files of the plan: ${FILES}.
 - Every exit code is read OUTSIDE a pipe: cmd > file 2>&1; echo "rc=$?", then read the file.
+- The plan's mutants are run by the verifier: do not build them yourself; only prove baseline red / candidate green.
+- Tests that share a database: run them ONE AT A TIME, never in parallel.
 - Re-measure line numbers in YOUR worktree before editing.
 - If the plan asks for a test: run it against the origin/main version first (git show origin/main:<file> into your scratch directory; copy the whole folder if the file has relative imports); it must FAIL where the defect exists. Then run it against your candidate; it must pass.
 - AFTER your LAST edit, and not before: run the project's linters on every file you touched, stage the exact files (git add <files>, never a blanket add), then run the project's pre-commit hook and read its exit code. If you touch a file afterwards, run both again.
@@ -185,6 +240,7 @@ const FINDINGS = {
   type: 'object',
   properties: {
     checks_run: { type: 'array', items: { type: 'string' } },
+    preexisting_red: { type: 'array', items: { type: 'string' } },
     findings: { type: 'array', items: { type: 'object', properties: {
       severity: { type: 'string', enum: ['blocking', 'should-fix', 'nit'] },
       file: { type: 'string' }, line: { type: 'integer' },
@@ -203,10 +259,12 @@ ${PLAN}`
 const VERIFIERS = [{ key: 'mutation', prompt: `${COMMON}
 
 Angle: MUTATION. A green test proves nothing until it has seen the defect it guards go red.
-1. Re-run each test yourself against origin/main and against the candidate; confirm the announced exit codes.
-2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes - and re-run the test on it. Aim for 4 to 8 targeted mutations, not noise.
+1. Re-run each of the lot's tests (build.benches) yourself against origin/main and against the candidate; confirm the announced exit codes.
+2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory ONE mutant: a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes. Run each mutant against the test(s) OF THE LOT that carry that criterion (build.benches), NOT against the whole neighbouring suite. Aim for 4 to 8 targeted mutations, not noise.
 3. Any mutation that leaves the test green is a finding (should-fix; blocking if it is the original defect), with the exact mutation (sed or diff) and the output.
-4. Also read the test: tautologies, an empty set compared to an empty set, inclusion checked in one direction only, a missing function that is a fatal error instead of a failure.` }]
+4. Also read the test: tautologies, an empty set compared to an empty set, inclusion checked in one direction only, a missing function that is a fatal error instead of a failure.
+5. Run the neighbouring suite (tests outside the lot that touch the same files) ONCE on the candidate; on origin/main ONLY for the tests that are red, to classify pre-existing vs regression. A test red the same way on origin/main (same failures) goes in preexisting_red, not in findings; a real regression is a finding. A test that could not be measured (blocked) is declared, never counted green.
+6. Never run two tests that share a database in parallel: one at a time.` }]
 
 if (plan.keys.includes('review')) VERIFIERS.push({ key: 'review', prompt: `${COMMON}
 
@@ -225,12 +283,17 @@ const nFind = reviews.reduce((n, r) => n + r.findings.length, 0)
 log(`Verification: ${reviews.length} report(s), ${nFind} finding(s)`)
 
 phase('Synthesis')
-const synthesis = await agent(
+// One verifier => plain JS, no agent. Two => a Sonnet agent de-duplicates and proposes fixes; it does NOT replay mutations.
+let synthesis
+if (reviews.length <= 1) {
+  synthesis = soloSynthesis(reviews, plan.keys.length)
+  log(`Synthesis in JS (no agent): ${synthesis ? synthesis.verdict + ', ' + synthesis.confirmed.length + ' confirmed' : 'no verifier report'}`)
+} else synthesis = await agent(
   `Synthesis of the lot ${LOT}, READ-ONLY (no edit, no commit).
 Builder: ${JSON.stringify(build, null, 2)}
 Verifiers: ${JSON.stringify(reviews, null, 2)}
 
-De-duplicate. Re-verify YOURSELF each blocking / should-fix finding in ${build.worktree} (one command is enough): confirmed / refuted.
+De-duplicate and propose the fixes. Do NOT replay the mutations (the verifier ran them and the re-check replays them after the fix): you may read the code in ${build.worktree} to word each fix, nothing more. A finding with no proof (neither mutation nor file:line) = refuted; a finding contradicted by the other verifier = refuted, with the reason. Tests listed in preexisting_red are NOT findings: cite them in the report.
 Return the structured result:
 - verdict: 'ready' (nothing to fix) | 'needs_fixes' | 'reject';
 - confirmed: each re-checked finding with severity (blocking | should-fix), file, line if known, claim, evidence, fix. When the finding comes from the mutation verifier, evidence MUST contain the exact mutation (sed command or diff) so it can be re-applied later;
@@ -243,7 +306,7 @@ Return the structured result:
 4. deploy or apply migrations only per the project's own procedure;
 5. close the claim;
 6. report back to the PM agent IN THE BACKGROUND, AFTER the deploy verification result has been read (or after the push if nothing is deployed) - never during the deploy, it would record "pushed" instead of the state reached; do not end the session or commit the PM's files before its answer; then commit only the paths it names, after reading each hunk.`,
-  { label: 'synthesis', phase: 'Synthesis', schema: {
+  { label: 'synthesis', phase: 'Synthesis', model: 'sonnet', schema: {
     type: 'object',
     properties: {
       verdict: { type: 'string', enum: ['ready', 'needs_fixes', 'reject'] },
@@ -318,16 +381,17 @@ ${PLAN}`,
 Angle: RE-CHECK of the single fix round already applied in ${WT}. Fix report: ${JSON.stringify(fix)}
 Findings that were confirmed: ${JSON.stringify(fp.findings)}
 1. For EACH finding the fix report lists as fixed: re-apply, in a COPY in your scratch directory, the original mutation taken from its evidence. It must now make the test go RED (mutation_red = true).
-2. Re-run the WHOLE test suite against the fixed candidate: a fix can regress another criterion. Everything must be green. List any regression.
+2. Re-run the WHOLE test suite, ONE test at a time (never two that share a database in parallel), against the fixed candidate: a fix can regress another criterion. full_suite_green = NO REGRESSION against origin/main: a test red on the candidate is re-run on origin/main; if it is red there the same way (same failures) it does not count - list it in preexisting_red; otherwise (green on origin/main, or not measurable) it is a regression: list it in regressions and set full_suite_green = false.
 3. MEASURE the worktree, do not trust the fix report (every command starts with cd, exit codes read outside a pipe):
    - staged_measured = git -C "${WT}" diff --cached --name-only (index against the worktree HEAD, which is how the build listed its staged files; if HEAD is not origin/main use git -C "${WT}" diff --cached origin/main --name-only instead, and say which one you chose);
    - tree_measured = git -C "${WT}" write-tree;
    - wt_changed = (tree_measured differs from ${JSON.stringify(fix.tree_before)}), an exact comparison with the fix agent's tree_before.`,
-      { label: 'recheck', phase: 'Fix', schema: {
+      { label: 'recheck', phase: 'Fix', model: 'sonnet', schema: {
         type: 'object',
         properties: {
           checks: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, mutation_red: { type: 'boolean' }, evidence: { type: 'string' } }, required: ['claim', 'mutation_red', 'evidence'] } },
           full_suite_green: { type: 'boolean' },
+          preexisting_red: { type: 'array', items: { type: 'string' } },
           regressions: { type: 'array', items: { type: 'string' } },
           staged_measured: { type: 'array', items: { type: 'string' } },
           tree_measured: { type: 'string' },
@@ -352,4 +416,5 @@ else if (fp.run && !escalated && fix && recheck && fix.not_fixed.length === 0 &&
          fix.gates_after_last_edit && integrity.length === 0) final_verdict = 'ready'
 log(`Final verdict: ${final_verdict}${escalated ? ' (fix escalated: ' + escalated + ')' : ''}`)
 
-return { triage, graph, build, reviews, synthesis, fix, recheck, fix_integrity: integrity, final_verdict }
+const preexisting_red = [...new Set([...reviews.flatMap(r => r.preexisting_red || []), ...(recheck && recheck.preexisting_red ? recheck.preexisting_red : [])])]
+return { triage, graph, build, reviews, synthesis, fix, recheck, preexisting_red, fix_integrity: integrity, final_verdict }
