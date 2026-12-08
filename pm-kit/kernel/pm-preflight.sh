@@ -370,7 +370,7 @@ _host_section() {
         done
         _c=$_count; _ov=$_over; _old=$_oldest_s; _rss=$_rss_kb; _or=$_orphans; _oro=$_orphans_over; _orss=$_orphan_rss_kb
         if [ "$_ov" -gt 0 ] 2>/dev/null; then
-          warn host-procs "$_c matching, $_ov older than $(_hfmt_s "$_lim") (oldest $(_hfmt_s "$_old"), RSS $((_rss / 1024)) MB); orphans: $_or ($_oro over age, $((_orss / 1024)) MB) — run $_rel (dry run; --apply kills orphans only)"
+          warn host-procs "$_c matching, $_ov older than $(_hfmt_s "$_lim") (oldest $(_hfmt_s "$_old"), RSS $((_rss / 1024)) MB); orphans: $_or ($_oro over age, $((_orss / 1024)) MB) — run $_rel${CONF:+ --conf ${CONF#"$REPO_ROOT"/}} (dry run; --apply kills orphans only)"
         else
           ok host-procs "$_c matching, none older than $(_hfmt_s "$_lim") (RSS $(( ${_rss:-0} / 1024 )) MB; orphans: ${_or:-0})"
         fi
