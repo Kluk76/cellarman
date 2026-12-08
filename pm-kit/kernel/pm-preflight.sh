@@ -365,10 +365,9 @@ _host_section() {
       _out=$(PF_HOST_PROC_PATTERNS="$PF_HOST_PROC_PATTERNS" bash "$_sweep" --summary --max-age-s "$_lim" 2>/dev/null); _rc=$?
       if [ "$_rc" -ne 0 ]; then unmeasured host-procs "the process table could not be read (host-sweep rc=$_rc)"
       else
-        for _v in count over oldest_s rss_kb orphans orphans_over orphan_rss_kb; do
-          eval "_$_v=\$(printf '%s\n' \"\$_out\" | tr ' ' '\n' | sed -n 's/^$_v=//p')"
-        done
-        _c=$_count; _ov=$_over; _old=$_oldest_s; _rss=$_rss_kb; _or=$_orphans; _oro=$_orphans_over; _orss=$_orphan_rss_kb
+        _hkv() { printf '%s\n' "$_out" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
+        _c=$(_hkv count); _ov=$(_hkv over); _old=$(_hkv oldest_s); _rss=$(_hkv rss_kb)
+        _or=$(_hkv orphans); _oro=$(_hkv orphans_over); _orss=$(_hkv orphan_rss_kb)
         if [ "$_ov" -gt 0 ] 2>/dev/null; then
           warn host-procs "$_c matching, $_ov older than $(_hfmt_s "$_lim") (oldest $(_hfmt_s "$_old"), RSS $((_rss / 1024)) MB); orphans: $_or ($_oro over age, $((_orss / 1024)) MB) — run $_rel${CONF:+ --conf ${CONF#"$REPO_ROOT"/}} (dry run; --apply kills orphans only)"
         else

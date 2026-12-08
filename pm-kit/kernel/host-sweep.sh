@@ -48,7 +48,7 @@ fi
 
 # Self-test first: it sets its own patterns and runs this script as a child.
 if [ "$SELFTEST" = 1 ]; then
-  TAG="hsweeptest$$x$RANDOM"; FAKES=""
+  TAG="hsweeptest$$x$RANDOM"
   _tcleanup() {
     for _p in $(ps -axo pid=,args= 2>/dev/null | awk -v t="$TAG" -v me="$$" '$1 != me && $2 !~ /awk$/ && index($0, t) { print $1 }'); do
       case "$_p" in ''|*[!0-9]*) ;; *) kill -KILL "$_p" 2>/dev/null ;; esac
@@ -153,7 +153,7 @@ if [ "$APPLY" != 1 ]; then
 fi
 
 KILLED=0
-while IFS="$(printf '\t')" read -r pid ppid age rss cmd orph; do
+while IFS="$(printf '\t')" read -r pid _ppid age _rss cmd orph; do
   [ "$orph" = 1 ] && [ "$age" -gt "$MAX_AGE_S" ] || continue
   now="$(ps -p "$pid" -o args= 2>/dev/null | sed 's/^ *//')"
   [ "$now" = "$cmd" ] || { echo "  skip $pid — command changed since the snapshot (PID reused?)"; continue; }
