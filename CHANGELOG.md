@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.4.5] - 2026-12-08
+
+A lesson on test processes that outlive their test, and the means to measure them. `PROTOCOL.md`
+did not change. To adopt: copy `pm-kit/kernel/pm-preflight.sh` and the new
+`pm-kit/kernel/host-sweep.sh` over yours, then set the optional `PF_HOST_*` keys documented in
+`profiles/example.conf` in your own profile (all off until you do); read L23 if your agents run
+test servers or mutation benches on a developer machine.
+
+### Added
+
+- `pm-kit/LESSONS.md`, L23 "Test processes outlive the test that started them": test servers
+  whose workers survive the master, idle shared test services, capped parallelism for
+  mutation runs, an end-of-lot process sweep, and the `pkill -f` self-match trap. Measured on
+  the origin project: about 650 orphaned test-server processes on an 8 GB laptop.
+- Pre-flight section "P10 · host" (`pm-kit/kernel/pm-preflight.sh`): one line per check, WARN only
+  and never STOP, `UNMEASURED` when the measure is missing (no `/proc/meminfo` or `timeout(1)`,
+  a `du` that does not finish in 10 s), nothing printed when no key is set. Optional profile keys:
+  `PF_HOST_PROC_PATTERNS`, `PF_HOST_PROC_MAX_AGE_H` (2), `PF_HOST_MEM_MIN_MB`,
+  `PF_HOST_SCRATCH_DIRS`, `PF_HOST_SCRATCH_MAX_GB` (20), `PF_HOST_DISK_MIN_GB`,
+  `PF_HOST_DISK_PATHS` (`/`), `PF_HOST_IDLE_CMD`. The pre-flight kills nothing.
+- `pm-kit/kernel/host-sweep.sh`: dry run by default (PID, age, RSS, PPID, orphan or not);
+  `--apply` kills by PID, TERM then KILL after 5 s, only the orphans older than the age limit;
+  never `pkill -f`. `--self-test` here and on `pm-preflight.sh` (fake `sleep` processes, one
+  orphan and one not, only the orphan dies). macOS: not tested.
+
 ## [0.4.4] - 2026-11-25
 
 Sequencing now asks for small lots that can run side by side. To adopt: replace the kernel

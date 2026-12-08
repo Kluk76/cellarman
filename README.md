@@ -322,6 +322,7 @@ written outside list items, and which shipped hooks are wired in
 | `pm-kit/KERNEL-MIGRATION.md` | Where each rule of the previous kernel went. |
 | `pm-kit/init.sh` | Installs the kit into a repository for a project name and a developer initial. Idempotent, never overwrites, `--dry-run`. |
 | `pm-kit/kernel/pm-preflight.sh` | The pre-flight. Exit 0 / 1 / 2, and 3 when it did not run. |
+| `pm-kit/kernel/host-sweep.sh` | Lists, and with `--apply` kills by PID, the orphaned test processes the profile's `PF_HOST_PROC_PATTERNS` match and that are older than the age limit. Dry run by default; `--self-test` starts fake processes. The pre-flight's host section (keys in `profiles/example.conf`) names it and kills nothing. macOS: not tested. |
 | `pm-kit/kernel/rails-index.sh` | Generates the rails table from the index. Exit 0 / 1 (declared expansion unmeasured) / 2 / 3. |
 | `pm-kit/kernel/graph.sh` | The dependency graph: builds the edge file from the profile's extractors and answers `affected`, `summary`, `rank`, `path`. Exit 0 / 3 / 4 / 2 / 5 / 64; see "Dependency graph". |
 | `pm-kit/profiles/extractors/` | Two example extractors for `graph.sh` (`php-include-edges.sh`, `sql-table-edges.sh`). Examples, not kernel: the kernel runs whatever command the profile names. |
