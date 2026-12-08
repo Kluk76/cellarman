@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [Unreleased]
+
+### Added
+
+- `pm-kit/LESSONS.md`, L23 "Test processes outlive the test that started them": test servers
+  whose workers survive the master, idle shared test services, capped parallelism for
+  mutation runs, an end-of-lot process sweep, and the `pkill -f` self-match trap. Measured on
+  the origin project: about 650 orphaned test-server processes on an 8 GB laptop. No kernel
+  or pre-flight change yet.
+
 ## [0.4.4] - 2026-11-25
 
 Sequencing now asks for small lots that can run side by side. To adopt: replace the kernel

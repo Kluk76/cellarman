@@ -318,3 +318,47 @@ checked that every moved line exists in exactly one place).
 An index line names the symptom; the reference holds the story. A pure
 prohibition with no warning symptom to recognise stays in the body, because
 nothing would send the reader to the reference for it.
+
+## L23. Test processes outlive the test that started them
+
+Agent sessions start test processes all day: throwaway HTTP servers, test
+databases, OCR or browser workers, mutation runs that relaunch a test dozens of
+times. Each one is cheap. On a developer laptop with 8 GB of RAM they are not
+cheap together, and nothing in the agent loop notices when they are left
+behind: the test reports green, the agent reports done, and the process keeps
+running.
+
+Measured on the origin project, one afternoon: about 650 orphaned PHP
+built-in server processes, six hours old, from one test file. Its cleanup was
+correct for the process it knew about. The server ran with several worker
+processes (`PHP_CLI_SERVER_WORKERS`), and PHP does not stop the workers when
+the master is killed, so every run left its workers behind, and a mutation pass
+ran it some 160 times. The same day, a finished sub-agent still showed as
+"waiting on shells", a test database had been up for 23 hours, and one
+mutation bench ran eight OCR workers in parallel.
+
+What held up:
+
+- **One helper starts every test server**, with a watchdog that stops it when
+  the test process disappears (normal exit, fatal error, timeout, `SIGKILL`),
+  and that stops the server's **children before the server** (`pkill -P`, or
+  its own process group). A test that hand-rolls `proc_open` or `&` gets
+  neither. Prove the helper by polarity: kill the parent with `SIGKILL` and
+  count what is left; the old helper left 4, the fixed one 0.
+- **Shared test services stop themselves when idle** (a database that shuts
+  down after N minutes without a client), so a forgotten one costs minutes,
+  not days.
+- **Cap the parallelism of mutation and benchmark runs** in the brief (two to
+  four workers), never "one per CPU": the developer's other sessions share the
+  same machine.
+- **End of a lot = a sweep**: list what still runs (`ps` sorted by memory, the
+  count of test servers, the size of the agents' temporary directories), stop
+  what this session started, and stop finished sub-agents that still hold
+  shells. Name, do not kill, what belongs to another session.
+- `pkill -f <pattern>` also matches the shell that runs it, whose command line
+  contains the pattern (exit code 144). Use `pgrep` first, or a pattern that
+  cannot match itself (`[x]yz`).
+
+A pre-flight warning that counts long-lived test processes, free memory and
+the size of the agents' temporary directories turns this from vigilance into a
+measurement. Vigilance is what failed here.
