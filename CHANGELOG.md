@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
-## [Unreleased]
+## [0.4.5] - 2026-12-08
+
+A lesson on test processes that outlive their test. Nothing in the kernel, the pre-flight or
+`PROTOCOL.md` changed. To adopt: nothing to copy; read L23 if your agents run test servers or
+mutation benches on a developer machine.
 
 ### Added
 
