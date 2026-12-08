@@ -96,7 +96,7 @@ nlog() { git -C "$1" rev-list --count HEAD; }
 
 echo "== syntax =="
 for f in skeleton/pm-sync.example.sh skeleton/githooks-pre-commit.example pm-kit/kernel/session-ledger.sh \
-         pm-kit/kernel/claim.sh pm-kit/kernel/profile-lib.sh pm-kit/lint-claims-session.sh tests/ports.sh; do
+         pm-kit/kernel/claim.sh pm-kit/kernel/host-sweep.sh pm-kit/kernel/profile-lib.sh pm-kit/lint-claims-session.sh tests/ports.sh; do
   bash -n "$ROOT/$f" > "$SB/syn" 2>&1; rc=$?
   check "bash -n $f" 0 "$rc"
 done

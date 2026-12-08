@@ -37,6 +37,8 @@
 #   pm-preflight.sh --probe-db                       # + live deploy-target/schema probes
 #   pm-preflight.sh --no-fetch                       # skip network (offline)
 #   pm-preflight.sh --json                           # machine-readable summary
+#   pm-preflight.sh --self-test                      # host section on fake processes (needs a profile); also runs
+#                                                    # host-sweep.sh --self-test. Exit 0 ok, 1 failure, 3 not measured
 #   pm-preflight.sh --ambient-full                   # print EVERY ambient rail verbatim.
 #                                                    # Default: the rails keyed to the
 #                                                    # always-checked governance paths
@@ -92,7 +94,7 @@ else
   echo "pm-preflight: WARNING no \$PM_REPO_ROOT and cwd is not inside a git repo — falling back to the kernel's grandparent-of-grandparent ($REPO_ROOT). This is only correct if the kernel still lives at <repo>/claude-brain/pm-kit/kernel/." >&2
 fi
 
-DO_FETCH=1; DO_PROBE=0; DO_JSON=0; AMB_FULL=0
+DO_FETCH=1; DO_PROBE=0; DO_JSON=0; AMB_FULL=0; SELFTEST=0
 # PM_OFFLINE=1: nothing here may open a network connection or contact a remote
 # host. Every leg that would (git fetch, the deploy-target leg, the live schema
 # probe) is skipped and reported UNMEASURED with the text "offline (PM_OFFLINE=1)":
@@ -107,6 +109,7 @@ while [ $# -gt 0 ]; do
     --probe-db)   DO_PROBE=1; shift ;;
     --json)       DO_JSON=1; shift ;;
     --ambient-full) AMB_FULL=1; shift ;;
+    --self-test)  SELFTEST=1; shift ;;
     --paths)      shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do PATHS[${#PATHS[@]}]="$1"; shift; done ;;
     --)           shift; while [ $# -gt 0 ]; do PATHS[${#PATHS[@]}]="$1"; shift; done ;;
     --migrations) shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do MIGS[${#MIGS[@]}]="$1"; shift; done ;;
@@ -332,6 +335,122 @@ unmeasured() { UNMEAS_N=$((UNMEAS_N+1)); [ "$RC" -lt 1 ] && RC=1
 ok_amb()   { _AMB=1; ok   "$1" "[ambient] $2"; _AMB=0; }
 warn_amb() { AMB_N=$((AMB_N+1)); _AMB=1; warn "$1" "[ambient] $2"; _AMB=0; }
 sec()  { [ "$DO_JSON" = 1 ] || printf '\n\033[1m%s\033[0m\n' "$1"; }
+
+# ── HOST · the machine this runs on (P10, WARN only — never STOP) ───────────────
+# Every key is optional; an absent key leaves its check off (a neutral kernel measures nothing on its own):
+#   PF_HOST_PROC_PATTERNS   ERE over full command lines; on = process check (via host-sweep.sh --summary)
+#   PF_HOST_PROC_MAX_AGE_H  hours, default 2
+#   PF_HOST_MEM_MIN_MB      on = compare MemAvailable (Linux /proc/meminfo; elsewhere UNMEASURED)
+#   PF_HOST_SCRATCH_DIRS    space-separated dirs; on = `timeout 10 du -sx` (a timeout is UNMEASURED)
+#   PF_HOST_SCRATCH_MAX_GB  default 20
+#   PF_HOST_DISK_MIN_GB     on = free space on each of PF_HOST_DISK_PATHS (default "/"; absent paths skipped)
+#   PF_HOST_IDLE_CMD        a command: exit 0 = nothing to report, 1 = something idle is running (first stdout
+#                           line says what), anything else = UNMEASURED
+# One line per check. This function kills nothing; it names host-sweep.sh.
+_hfmt_s() { # seconds → 6h12m / 45m / 30s
+  local s="$1"
+  if [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+  elif [ "$s" -ge 60 ]; then printf '%dm' $((s / 60)); else printf '%ds' "$s"; fi
+}
+_host_section() {
+  [ -n "${PF_HOST_PROC_PATTERNS:-}${PF_HOST_MEM_MIN_MB:-}${PF_HOST_SCRATCH_DIRS:-}${PF_HOST_DISK_MIN_GB:-}${PF_HOST_IDLE_CMD:-}" ] || return 0
+  sec "P10 · host"
+  local _sweep="$KIT_DIR/host-sweep.sh" _rel="${KIT_DIR#"$REPO_ROOT"/}/host-sweep.sh"
+  local _lim _out _rc _v _c _ov _old _rss _or _oro _orss
+  if [ -n "${PF_HOST_PROC_PATTERNS:-}" ]; then
+    case "${PF_HOST_PROC_MAX_AGE_H:-2}" in ''|*[!0-9]*) _lim=7200 ;; *) _lim=$(( ${PF_HOST_PROC_MAX_AGE_H:-2} * 3600 )) ;; esac
+    [ -n "${HOST_MAX_AGE_S_TEST:-}" ] && _lim="$HOST_MAX_AGE_S_TEST"
+    if [ ! -f "$_sweep" ]; then unmeasured host-procs "$_rel is missing"
+    else
+      _out=$(PF_HOST_PROC_PATTERNS="$PF_HOST_PROC_PATTERNS" bash "$_sweep" --summary --max-age-s "$_lim" 2>/dev/null); _rc=$?
+      if [ "$_rc" -ne 0 ]; then unmeasured host-procs "the process table could not be read (host-sweep rc=$_rc)"
+      else
+        for _v in count over oldest_s rss_kb orphans orphans_over orphan_rss_kb; do
+          eval "_$_v=\$(printf '%s\n' \"\$_out\" | tr ' ' '\n' | sed -n 's/^$_v=//p')"
+        done
+        _c=$_count; _ov=$_over; _old=$_oldest_s; _rss=$_rss_kb; _or=$_orphans; _oro=$_orphans_over; _orss=$_orphan_rss_kb
+        if [ "$_ov" -gt 0 ] 2>/dev/null; then
+          warn host-procs "$_c matching, $_ov older than $(_hfmt_s "$_lim") (oldest $(_hfmt_s "$_old"), RSS $((_rss / 1024)) MB); orphans: $_or ($_oro over age, $((_orss / 1024)) MB) — run $_rel (dry run; --apply kills orphans only)"
+        else
+          ok host-procs "$_c matching, none older than $(_hfmt_s "$_lim") (RSS $(( ${_rss:-0} / 1024 )) MB; orphans: ${_or:-0})"
+        fi
+      fi
+    fi
+  fi
+  if [ -n "${PF_HOST_MEM_MIN_MB:-}" ]; then
+    if [ -r /proc/meminfo ]; then
+      _v=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+      if [ -z "$_v" ]; then unmeasured host-mem "MemAvailable not found in /proc/meminfo"
+      elif [ "$_v" -lt "$PF_HOST_MEM_MIN_MB" ]; then warn host-mem "$_v MB available, below the $PF_HOST_MEM_MIN_MB MB floor — free memory before starting a bench or a browser"
+      else ok host-mem "$_v MB available (floor $PF_HOST_MEM_MIN_MB MB)"; fi
+    else unmeasured host-mem "no /proc/meminfo (not Linux) — memory not measured"; fi
+  fi
+  if [ -n "${PF_HOST_SCRATCH_DIRS:-}" ]; then
+    local _to="" _d _kb _tot=0 _bad="" _max="${PF_HOST_SCRATCH_MAX_GB:-20}"
+    case "$_max" in ''|*[!0-9]*) _max=20 ;; esac
+    if command -v timeout >/dev/null 2>&1; then _to=timeout; elif command -v gtimeout >/dev/null 2>&1; then _to=gtimeout; fi
+    if [ -z "$_to" ]; then unmeasured host-scratch "no timeout(1) on this machine — scratch size not measured"
+    else
+      for _d in $PF_HOST_SCRATCH_DIRS; do
+        [ -d "$_d" ] || continue
+        _kb=$($_to 10 du -sxk "$_d" 2>/dev/null | awk '{ print $1 }')
+        case "$_kb" in ''|*[!0-9]*) _bad="$_bad $_d"; continue ;; esac
+        _tot=$((_tot + _kb))
+      done
+      if [ -n "$_bad" ]; then unmeasured host-scratch "du did not finish in 10 s on:$_bad — a big directory is itself the finding; check by hand: du -sxh <dir>"
+      elif [ "$_tot" -gt $((_max * 1048576)) ]; then warn host-scratch "$((_tot / 1048576)) GB in $PF_HOST_SCRATCH_DIRS, above the $_max GB ceiling"
+      else ok host-scratch "$((_tot / 1048576)) GB in $PF_HOST_SCRATCH_DIRS (ceiling $_max GB)"; fi
+    fi
+  fi
+  if [ -n "${PF_HOST_DISK_MIN_GB:-}" ]; then
+    local _p _free _line=""
+    for _p in ${PF_HOST_DISK_PATHS:-/}; do
+      [ -d "$_p" ] || continue
+      _free=$(df -Pk "$_p" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }')
+      case "$_free" in ''|*[!0-9]*) unmeasured host-disk "df gave nothing for $_p"; continue ;; esac
+      if [ "$_free" -lt "$PF_HOST_DISK_MIN_GB" ]; then warn host-disk "$_p: $_free GB free, below the $PF_HOST_DISK_MIN_GB GB floor"
+      else ok host-disk "$_p: $_free GB free (floor $PF_HOST_DISK_MIN_GB GB)"; fi
+    done
+  fi
+  if [ -n "${PF_HOST_IDLE_CMD:-}" ]; then
+    _out=$(bash -c "$PF_HOST_IDLE_CMD" 2>/dev/null); _rc=$?; _out="${_out%%
+*}"
+    case "$_rc" in
+      0) ok host-idle "nothing idle running" ;;
+      1) warn host-idle "${_out:-an idle service is running} — stop it when no bench needs it" ;;
+      *) unmeasured host-idle "idle command rc=$_rc" ;;
+    esac
+  fi
+}
+
+# --self-test: fake processes, one orphan and one not; the host section must WARN about them and kill NOTHING.
+if [ "$SELFTEST" = 1 ]; then
+  _tag="hpreflight$$x$RANDOM"; _tf=0; _td="$(mktemp -d "${TMPDIR:-/tmp}/pm-preflight-st.XXXXXX")" || exit 3
+  _tclean() { for _p in $(ps -axo pid=,args= 2>/dev/null | awk -v t="$_tag" -v me="$$" '$1 != me && $2 !~ /awk$/ && index($0, t) { print $1 }'); do kill -KILL "$_p" 2>/dev/null; done; rm -rf "$_td"; }
+  trap _tclean EXIT INT TERM
+  bash -c "exec -a ${_tag}-child sleep 300" & _tch=$!
+  if command -v setsid >/dev/null 2>&1; then ( setsid bash -c "exec -a ${_tag}-orphan sleep 300" >/dev/null 2>&1 & ); else ( nohup bash -c "exec -a ${_tag}-orphan sleep 300" >/dev/null 2>&1 & ); fi
+  sleep 3
+  _tor=$(ps -axo pid=,args= 2>/dev/null | awk -v t="${_tag}-orphan" '$2 !~ /awk$/ && index($0, t) { print $1; exit }')
+  [ -n "$_tor" ] || { echo "pm-preflight --self-test: fixture did not start — NOT MEASURED" >&2; exit 3; }
+  _tchk() { if [ "$2" = "$3" ]; then echo "  PASS $1"; else echo "  FAIL $1 (expected $2, got $3)"; _tf=$((_tf + 1)); fi; }
+  echo "pm-preflight --self-test (host section)"
+  ( PF_HOST_PROC_PATTERNS="$_tag"; HOST_MAX_AGE_S_TEST=1; PF_HOST_MEM_MIN_MB=1; PF_HOST_DISK_MIN_GB=0; PF_HOST_SCRATCH_DIRS="$_td"; PF_HOST_IDLE_CMD="echo idle thing; exit 1"
+    _host_section; echo "RC=$RC STOP=$STOP_N" ) > "$_td/warn.out" 2>&1
+  _tchk "an over-age match gives a WARN host-procs row" 1 "$(grep -c 'WARN.*host-procs' "$_td/warn.out")"
+  _tchk "the row names host-sweep.sh" 1 "$(grep -c 'host-procs.*host-sweep.sh' "$_td/warn.out")"
+  _tchk "the idle command's exit 1 gives a WARN" 1 "$(grep -c 'WARN.*host-idle' "$_td/warn.out")"
+  _tchk "the verdict is WARN (RC=1), never STOP" "RC=1 STOP=0" "$(grep '^RC=' "$_td/warn.out")"
+  _tchk "nothing was killed" "alive alive" "$(kill -0 "$_tor" 2>/dev/null && echo alive || echo dead) $(kill -0 "$_tch" 2>/dev/null && echo alive || echo dead)"
+  ( PF_HOST_PROC_PATTERNS="$_tag-no-such-process"; HOST_MAX_AGE_S_TEST=1; PF_HOST_MEM_MIN_MB=; PF_HOST_SCRATCH_DIRS=; PF_HOST_DISK_MIN_GB=; PF_HOST_IDLE_CMD=; _host_section ) > "$_td/ok.out" 2>&1
+  _tchk "a pattern matching nothing gives ok" 1 "$(grep -c 'ok.*host-procs.*0 matching' "$_td/ok.out")"
+  ( PF_HOST_PROC_PATTERNS=; PF_HOST_MEM_MIN_MB=; PF_HOST_SCRATCH_DIRS=; PF_HOST_DISK_MIN_GB=; PF_HOST_IDLE_CMD=; _host_section ) > "$_td/off.out" 2>&1
+  _tchk "no key set: the section prints nothing" 0 "$(wc -c < "$_td/off.out" | tr -d ' ')"
+  bash "$KIT_DIR/host-sweep.sh" --self-test > "$_td/sweep.out" 2>&1; _src=$?
+  _tchk "host-sweep.sh --self-test rc" 0 "$_src"
+  [ "$_tf" -eq 0 ] && { echo "pm-preflight --self-test: OK"; exit 0; }
+  echo "pm-preflight --self-test: $_tf FAILURE(S)"; exit 1
+fi
 
 [ "$DO_JSON" = 1 ] || printf '\033[1mpm-preflight\033[0m  %s  @ %s\n' "$REPO_ROOT" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
@@ -1098,6 +1217,9 @@ if [ ${#PATHS[@]} -gt 0 ]; then
     [ "$_gtotal" -gt "$_gn" ] && { _gsec; ok graph "$((_gtotal - _gn)) more path(s) not shown (cap $GRAPH_ROWS_MAX, PF_GRAPH_ROWS_MAX)"; }
   fi
 fi
+
+# ── P10 · host (WARN only; see _host_section) ─────────────────────────────────
+_host_section
 
 # ── verdict ────────────────────────────────────────────────────────────────────
 if [ "$DO_JSON" = 1 ]; then

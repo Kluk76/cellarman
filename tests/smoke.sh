@@ -166,6 +166,10 @@ run tmo bash "$KITREL/catalog.sh" --grep
 { [ "$RC" = 64 ] && has 'needs a pattern'; }; check A11 "catalog --grep without a pattern: usage error, no hang (rc=$RC)" $?
 run tmo bash "$KITREL/kernel/pm-preflight.sh" --conf
 { [ "$RC" = 3 ] && has 'needs a value' && lacks 'unbound'; }; check A11 "pm-preflight --conf without a value: usage error, exit 3 (rc=$RC)" $?
+run bash "$KITREL/kernel/host-sweep.sh" --self-test
+{ [ "$RC" = 0 ] && has 'host-sweep --self-test: OK'; }; check HOST "host-sweep.sh --self-test: only the old orphan dies, nothing is left behind (rc=$RC)" $?
+run bash "$KITREL/kernel/pm-preflight.sh" --no-fetch --self-test
+{ [ "$RC" = 0 ] && has 'pm-preflight --self-test: OK'; }; check HOST "pm-preflight --self-test: host section warns, never stops, kills nothing (rc=$RC)" $?
 run tmo bash "$KITREL/kernel/ownership-lint.sh" --dev
 { [ "$RC" = 3 ] && has 'needs a value' && lacks 'unbound'; }; check A11 "ownership-lint --dev without a value: usage error, exit 3 (rc=$RC)" $?
 run tmo bash "$KITREL/kernel/rails-index.sh" --conf
