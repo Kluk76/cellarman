@@ -362,3 +362,37 @@ What held up:
 A pre-flight warning that counts long-lived test processes, free memory and
 the size of the agents' temporary directories turns this from vigilance into a
 measurement. Vigilance is what failed here.
+
+## L24. Run a mutation-embedding full suite once, on the final code
+
+A test that embeds its own mutants reruns the whole test once per mutant: a
+hundred runs or more, 25 to 60 minutes. A lot workflow that says "re-run the
+tests" at every step then pays that price at every step. Measured on the origin
+project, one lot of 134 changed lines ran that full suite 5 times (the builder
+twice, the mutation verifier, the fix agent, the re-check): 3.5 hours for one
+lot. Four of the five runs measured nothing new. The owner's ruling: "control,
+yes; 50,000,000 times, no". Cut the duplicate runs, never the verification.
+
+What held up:
+
+- **Fast mode is the default at every step**: the test on the real candidate
+  code only (the child mode, no embedded mutants), plus only the mutants the lot
+  adds or whose mutation target (the "needle", the text a mutant rewrites) sits
+  on a changed line (a filter).
+- **A grep proves that every existing needle on a file of the lot is still
+  present verbatim.** A vanished needle makes the full suite fail, and that
+  failure took most of an hour to appear; the grep shows it in seconds.
+- **The full suite runs once, on the final code.** In the lot workflow: the
+  mutation verifier runs it once (in parallel with crafting its own mutants);
+  the re-check runs it again only if a fix round happened, so two at most. Never
+  in the builder, never in the fix agent, never twice on an unchanged tree (same
+  `git write-tree` hash: reuse the measured result and say so).
+- **Run it detached** (`nohup setsid <cmd> > file 2>&1 &`, then wait for its
+  summary line), and never two heavy suites in parallel.
+- **Neighbour tests outside the lot** run in fast mode once; full only when
+  their mutants target a file of the lot. Tests without embedded mutants are
+  fast: run them normally.
+
+The guarantee is unchanged: every mutant still runs against the final code,
+once. `skeleton/workflow-lot.example.js` carries this as one `BUDGET` text
+injected in the builder, verifier, fix and re-check prompts.
