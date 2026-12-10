@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.4.6] - 2026-12-10
+
+A test budget for the lot workflow: a test that embeds its own mutants runs in full once, on the
+final code. `PROTOCOL.md` did not change. To adopt: if you use the example workflow, copy the
+`BUDGET` constant and its four injections from `skeleton/workflow-lot.example.js` into your
+`.claude/workflows/lot.js`; read L24 if your tests embed mutants.
+
+### Added
+
+- `pm-kit/LESSONS.md`, L24 "Run a mutation-embedding full suite once, on the final code": fast
+  mode by default (child mode plus the mutants the lot touches, plus a grep that every existing
+  needle is still present), the full suite once on the final code (verifier, then the re-check
+  only after a fix round, 2 at most), detached, never twice on an unchanged tree. Measured on the
+  origin project: 5 full suites for a lot of 134 changed lines, 3.5 hours.
+
+### Changed
+
+- `skeleton/workflow-lot.example.js`: a `BUDGET` text injected in the builder, mutation-verifier,
+  fix and re-check prompts. The builder and the fix agent never run the full suite; the verifier
+  runs it once; the re-check runs it once on the final code. Decision logic and schemas unchanged.
+
 ## [0.4.5] - 2026-12-08
 
 A lesson on test processes that outlive their test, and the means to measure them. `PROTOCOL.md`

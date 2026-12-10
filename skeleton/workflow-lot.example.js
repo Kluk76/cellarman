@@ -14,8 +14,16 @@
 //   6. a synthesis re-checks every finding itself and returns a structured verdict
 //   7. ONE bounded fix round: a Sonnet agent fixes the confirmed findings in the SAME
 //      worktree, then a read-only agent re-applies each original mutation (it must now
-//      go red) and re-runs the whole test suite. Never a second round; what is left
-//      comes back as needs_fixes. The workflow STOPS before any commit.
+//      go red) and runs the full test suite once on the final code. Never a second round;
+//      what is left comes back as needs_fixes. The workflow STOPS before any commit.
+//
+// TEST BUDGET (the BUDGET constant below, injected in every prompt that runs a test): a test
+// that EMBEDS its own mutants reruns the whole test once per mutant (100+ runs, 25-60
+// minutes). Measured on the origin project: one lot of 134 changed lines ran that full suite
+// 5 times (builder twice, mutation verifier, fix agent, re-check) = 3.5 hours. Cut the
+// DUPLICATE runs, never the verification: every step runs in FAST mode (real code only, plus
+// the mutants the lot touches); the FULL suite runs once on the final code, in the mutation
+// verifier, and once more in the re-check only if a fix round happened (2 at most).
 //
 // ADJUST 1: KIT is where the kit is installed (init.sh puts it at claude-brain/pm-kit).
 // ADJUST 2: PROFILE is your profile (init.sh writes claude-brain/pm-kit/profiles/<name>.conf).
@@ -33,10 +41,10 @@ export const meta = {
   whenToUse: 'A lot already planned by the PM agent (plan pasted in args.plan), claim taken. Useful when a mistake would be SILENT (access, derived data, a file loaded everywhere). Not for styling or a one-line fix.',
   phases: [
     { title: 'Triage', detail: 'five-question grid -> solo / mutation / full; then the graph measures whether a file of the lot is hot (second reviewer too)' },
-    { title: 'Build', detail: 'isolated worktree, project linters and pre-commit hook, no commit', model: 'sonnet' },
-    { title: 'Verify', detail: 'mutation always; one merged reviewer when risk or hot file' },
+    { title: 'Build', detail: 'isolated worktree, tests in fast mode (never the full suite), project linters and pre-commit hook, no commit', model: 'sonnet' },
+    { title: 'Verify', detail: 'mutation always, tests in fast mode, plus the full suite once on the candidate; one merged reviewer when risk or hot file' },
     { title: 'Synthesis', detail: 're-checked findings as structured data, verdict, what the builder missed' },
-    { title: 'Fix', detail: 'one bounded Sonnet round in the same worktree, then mutation re-check and the full test suite', model: 'sonnet' },
+    { title: 'Fix', detail: 'one bounded Sonnet round in the same worktree, then mutation re-check and the full suite once on the final code', model: 'sonnet' },
   ],
 }
 
@@ -48,6 +56,13 @@ export const meta = {
 if (!args || !args.plan) throw new Error('args.plan is required (the PM plan, pasted as is)')
 const LOT = args.lot || 'lot'
 const PLAN = args.plan
+// Shared text injected in every prompt that runs a test (build, verifier, fix, re-check).
+const BUDGET = `TEST BUDGET (applies to every step; cut duplicate runs, never the verification):
+- A test that EMBEDS its own mutants (its code loops over mutated copies and reruns itself for each) is a "full suite": it reruns the whole test once per mutant (100+ runs, 25-60 minutes). Read its header to find its two switches: a child mode (the real code alone, no mutants: seconds) and a mutant filter (only the named mutants).
+- FAST MODE (the default at every step) = the test in child mode on the candidate, plus ONLY the mutants the lot adds or whose mutation target (the "needle", the text a mutant rewrites) sits on a line the lot changed (use the filter). Before running, grep that the needle of every existing mutant aimed at a file of the lot is still present verbatim in the candidate: a vanished needle makes the full suite fail, so catch it here in seconds.
+- FULL SUITE = only at the step charged with it (stated below), ONCE, on the final code of that step, detached (nohup setsid <cmd> > file 2>&1 &, then wait for its summary line), never two heavy suites in parallel. Do NOT rerun it "to be sure": if your tree (git write-tree) has the same hash as a tree whose full suite was already measured green, reuse that result and say so.
+- Neighbour tests (outside the lot): fast mode once; full only if their mutants target a file of the lot.
+- A test without embedded mutants is fast: run it normally.`
 const FILES = Array.isArray(args.files) && args.files.length ? args.files.join(' ') : '(see the plan)'
 
 // ADJUST 1 and 2
@@ -151,6 +166,8 @@ Hard constraints:
 - Every exit code is read OUTSIDE a pipe: cmd > file 2>&1; echo "rc=$?", then read the file.
 - Re-measure line numbers in YOUR worktree before editing.
 - If the plan asks for a test: run it against the origin/main version first (git show origin/main:<file> into your scratch directory; copy the whole folder if the file has relative imports); it must FAIL where the defect exists. Then run it against your candidate; it must pass.
+- You NEVER run the full suite of a test that embeds mutants: the mutation verifier runs it once. If the plan asks you to ADD mutants to a test, run them with the filter (fast mode).
+${BUDGET}
 - AFTER your LAST edit, and not before: run the project's linters on every file you touched, stage the exact files (git add <files>, never a blanket add), then run the project's pre-commit hook and read its exit code. If you touch a file afterwards, run both again.
 
 PLAN (authoritative):
@@ -203,8 +220,10 @@ ${PLAN}`
 const VERIFIERS = [{ key: 'mutation', prompt: `${COMMON}
 
 Angle: MUTATION. A green test proves nothing until it has seen the defect it guards go red.
-1. Re-run each test yourself against origin/main and against the candidate; confirm the announced exit codes.
-2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes - and re-run the test on it. Aim for 4 to 8 targeted mutations, not noise.
+${BUDGET}
+Step charged with the FULL SUITE: YOU, once, on the candidate as you receive it (if a fix round follows, the re-check runs its own on the final code).
+1. Re-run each test yourself IN FAST MODE against origin/main and against the candidate; confirm the announced exit codes. Then start the full suite of the lot's tests ONCE on the candidate, detached, and craft your mutants while it runs; its failures are findings (including "needle present 0 times").
+2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes - and re-run the test on it in child mode (the test on your mutated copy, without its own embedded mutants; never the full suite). Aim for 4 to 8 targeted mutations, not noise.
 3. Any mutation that leaves the test green is a finding (should-fix; blocking if it is the original defect), with the exact mutation (sed or diff) and the output.
 4. Also read the test: tautologies, an empty set compared to an empty set, inclusion checked in one direction only, a missing function that is a fatal error instead of a failure.` }]
 
@@ -238,7 +257,7 @@ Return the structured result:
 - missed_by_builder: what the builder had missed (absent from its deviations) - that is the measure of what the workflow reported;
 - report: short text for the orchestrator: verdict, confirmed findings (file:line + proposed fix), refuted ones, what the builder missed; if gates_after_last_edit is false, say so first. End the report with this list, unchanged except steps 2 and 6:
 1. read git diff origin/main in the worktree yourself;
-2. RESIDUAL fixes only (the automatic fix round already handled the confirmed findings - see fix / recheck in the result); re-run tests, linters and the pre-commit hook AFTER the last edit;
+2. RESIDUAL fixes only (the automatic fix round already handled the confirmed findings - see fix / recheck in the result); re-run tests IN FAST MODE, linters and the pre-commit hook AFTER the last edit (the full suite only if the code changed since the last green full suite, once);
 3. commit the exact files in the worktree, rebase on origin/main, push (exit codes read outside pipes);
 4. deploy or apply migrations only per the project's own procedure;
 5. close the claim;
@@ -279,7 +298,9 @@ if (!fp.run) {
 - BEFORE any edit run: cd "${WT}" && test "$(git rev-parse --show-toplevel)" = "${WT}"; echo rc=$?  If rc is not 0, edit NOTHING, set toplevel_ok=false and a non-empty error.
 - Right after that guard, BEFORE any edit: cd "${WT}" && git write-tree > f 2>&1; echo rc=$?  and report the hash read from f as tree_before.
 - Modify only these staged files: ${JSON.stringify(build.staged)}. Create no new file.
-- Fix each confirmed finding below. AFTER your LAST edit, and not before: re-run EVERY test of this list against the candidate (exact commands): ${JSON.stringify(build.benches.map(b => b.cmd))}; run the project's linters on each touched file; stage the exact files (git add <files>, never a blanket add); run the project's pre-commit hook. Then report staged (git diff --cached --name-only, re-read after your last add) and tree_after (cd "${WT}" && git write-tree, run after that last add). Every exit code is read OUTSIDE a pipe (cmd > file 2>&1; echo "rc=$?").
+- Fix each confirmed finding below. You NEVER run the full suite of a test that embeds mutants (the re-check runs it once on your final code).
+${BUDGET}
+- AFTER your LAST edit, and not before: re-run EVERY test of this list IN FAST MODE (child mode, plus the mutants you add or that the finding targets, via the filter) against the candidate (exact commands): ${JSON.stringify(build.benches.map(b => b.cmd))}; run the project's linters on each touched file; stage the exact files (git add <files>, never a blanket add); run the project's pre-commit hook. Then report staged (git diff --cached --name-only, re-read after your last add) and tree_after (cd "${WT}" && git write-tree, run after that last add). Every exit code is read OUTSIDE a pipe (cmd > file 2>&1; echo "rc=$?").
 - Commit nothing, push nothing, deploy nothing, touch no shared database or remote host.
 
 CONFIRMED FINDINGS (JSON):
@@ -317,8 +338,10 @@ ${PLAN}`,
 
 Angle: RE-CHECK of the single fix round already applied in ${WT}. Fix report: ${JSON.stringify(fix)}
 Findings that were confirmed: ${JSON.stringify(fp.findings)}
-1. For EACH finding the fix report lists as fixed: re-apply, in a COPY in your scratch directory, the original mutation taken from its evidence. It must now make the test go RED (mutation_red = true).
-2. Re-run the WHOLE test suite against the fixed candidate: a fix can regress another criterion. Everything must be green. List any regression.
+${BUDGET}
+Step charged with the FULL SUITE: YOU, once, on the final code (the last of the whole lot). Start it detached at the beginning and do step 1 while it runs.
+1. For EACH finding the fix report lists as fixed: re-apply, in a COPY in your scratch directory, the original mutation taken from its evidence. It must now make the test go RED in child mode (mutation_red = true).
+2. The full suite started above, against the fixed candidate: a fix can regress another criterion. It is the ONLY full suite of this step. Everything must be green. List any regression.
 3. MEASURE the worktree, do not trust the fix report (every command starts with cd, exit codes read outside a pipe):
    - staged_measured = git -C "${WT}" diff --cached --name-only (index against the worktree HEAD, which is how the build listed its staged files; if HEAD is not origin/main use git -C "${WT}" diff --cached origin/main --name-only instead, and say which one you chose);
    - tree_measured = git -C "${WT}" write-tree;
