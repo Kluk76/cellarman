@@ -4,45 +4,65 @@
 // and adjust the three things marked ADJUST below.
 //
 // The design it keeps, in order:
-//   1. a triage grid over the plan (no file is read) -> solo | mutation | full
-//   2. the graph is asked whether a file of the lot is "hot" (many dependents)
-//   3. the build runs in an isolated git worktree and COMMITS NOTHING
-//   4. a mutation verifier ALWAYS runs (unless triage said solo and nothing is hot):
-//      a green test proves nothing until it has been seen to fail on the defect it guards
-//   5. a second, read-only reviewer is added when triage says so, OR when a file of the
-//      lot is hot in the graph, OR when the graph measured nothing (default = add it)
-//   6. a synthesis re-checks every finding itself and returns a structured verdict
-//   7. ONE bounded fix round: a Sonnet agent fixes the confirmed findings in the SAME
+//   1. the triage decision (solo | mutation | full): given by the orchestrator in args.decision
+//      (it knows the plan: no agent runs), or else a five-question grid over the plan (no file is read)
+//   2. the build runs in an isolated git worktree and COMMITS NOTHING
+//   3. a mutation verifier ALWAYS runs (unless the decision is solo): a green test proves
+//      nothing until it has been seen to fail on the defect it guards
+//   4. a second, read-only reviewer runs for every non-solo decision (about a minute; it
+//      found the silent defects a mutation cannot name)
+//   5. a synthesis re-checks every finding itself and returns a structured verdict
+//   6. ONE bounded fix round: a Sonnet agent fixes the confirmed findings in the SAME
 //      worktree, then a read-only agent re-applies each original mutation (it must now
 //      go red) and runs the full test suite once on the final code. Never a second round;
 //      what is left comes back as needs_fixes. The workflow STOPS before any commit.
 //
-// TEST BUDGET (the BUDGET constant below, injected in every prompt that runs a test): a test
+// FINDINGS ARE TYPED (kind = mutation | lecture | decision). A finding about BEHAVIOUR is a
+// `mutation` and carries a replayable script; a finding about text (a comment, a label, a doc)
+// is a `lecture` and carries a grep that proves the defect and a `check` that will prove the
+// fix; a choice that is not the builder's to make is a `decision`: it goes to the orchestrator,
+// never to the fixer, and does not fail the verdict. The final verdict is judged on the kind of
+// the CONFIRMED finding, never on the kind the re-checker declares.
+//
+// LIGHT RESULT: the workflow returns a short object (under 4k characters), not every agent's
+// report: the orchestrator re-reads it at each turn. The detail of each agent stays in the run
+// journal. The graph agent of earlier versions is gone: it measured "hot" files, but could
+// never remove the second reviewer (unmeasured = review), so it cost a pass for nothing.
+//
+// TEST BUDGET (the budgetFor() text below, injected in every prompt that runs a test): a test
 // that EMBEDS its own mutants reruns the whole test once per mutant (100+ runs, 25-60
 // minutes). Measured on the origin project: one lot of 134 changed lines ran that full suite
 // 5 times (builder twice, mutation verifier, fix agent, re-check) = 3.5 hours. Cut the
 // DUPLICATE runs, never the verification: every step runs in FAST mode (real code only, plus
 // the mutants the lot touches); the FULL suite runs once on the final code, in the mutation
-// verifier, and once more in the re-check only if a fix round happened (2 at most).
+// verifier, and once more in the re-check only if a fix round happened (2 at most). It is
+// reserved to those two steps by an opt-in switch (BENCH_FULL_SUITE=1 here): your embedding
+// tests refuse to run unfiltered without it, so the builder and the fix agent cannot replay it.
+// Every test goes through ONE wrapper (TEST_WRAPPER) that bounds it in time, reads its exit
+// code, caches the result by tree hash and takes a global lock. lot-watch.sh (pm-kit/kernel)
+// reads LOT_RUN_ID from the processes' environment to attach them to their run.
 //
-// ADJUST 1: KIT is where the kit is installed (init.sh puts it at claude-brain/pm-kit).
-// ADJUST 2: PROFILE is your profile (init.sh writes claude-brain/pm-kit/profiles/<name>.conf).
+// ADJUST 1: TEST_WRAPPER is your test launcher (see the contract in budgetFor()); without one,
+//           delete the wrapper sentences and keep the rest.
+// ADJUST 2: TEST_DIR_RE is where your tests live; a confirmed finding naming a file there lets
+//           the fix agent edit that file even if the build did not stage it.
 // ADJUST 3: the build and verifier prompts say "the project's linters and pre-commit
 //           hook"; name your real commands there if you want them run verbatim.
 //
 // This file is NOT executed by the kit's test suite; only its decision logic was
 // checked by hand (see CHANGELOG 0.4.1 and 0.4.2). Treat the prompts as a starting point.
 //
-// args = { lot: 'short name', plan: '<the PM plan, pasted as is>', files?: ['src/a.ext', ...] }
+// args = { lot: 'short name', plan: '<the PM plan, pasted as is>', files?: ['src/a.ext', ...],
+//          decision?: 'solo' | 'mutation' | 'full', answers?: [...] }
 
 export const meta = {
   name: 'lot',
-  description: 'One planned lot: triage grid, build in an isolated worktree, mutation verifier, optional second reviewer, synthesis, one Sonnet fix round with a targeted mutation re-check; stops before commit',
+  description: 'One planned lot: triage decision, build in an isolated worktree, mutation verifier + one reviewer (non-solo), synthesis, one Sonnet fix round with a targeted re-check; typed findings, light result; stops before commit',
   whenToUse: 'A lot already planned by the PM agent (plan pasted in args.plan), claim taken. Useful when a mistake would be SILENT (access, derived data, a file loaded everywhere). Not for styling or a one-line fix.',
   phases: [
-    { title: 'Triage', detail: 'five-question grid -> solo / mutation / full; then the graph measures whether a file of the lot is hot (second reviewer too)' },
+    { title: 'Triage', detail: 'args.decision from the orchestrator (no agent), else the five-question grid -> solo / mutation / full' },
     { title: 'Build', detail: 'isolated worktree, tests in fast mode (never the full suite), project linters and pre-commit hook, no commit', model: 'sonnet' },
-    { title: 'Verify', detail: 'mutation always, tests in fast mode, plus the full suite once on the candidate; one merged reviewer when risk or hot file' },
+    { title: 'Verify', detail: 'mutation always, tests in fast mode, plus the full suite once on the candidate; one merged reviewer for every non-solo decision' },
     { title: 'Synthesis', detail: 're-checked findings as structured data, verdict, what the builder missed' },
     { title: 'Fix', detail: 'one bounded Sonnet round in the same worktree, then mutation re-check and the full suite once on the final code', model: 'sonnet' },
   ],
@@ -56,21 +76,39 @@ export const meta = {
 if (!args || !args.plan) throw new Error('args.plan is required (the PM plan, pasted as is)')
 const LOT = args.lot || 'lot'
 const PLAN = args.plan
+// ADJUST 1. The test launcher: `<wrapper> run -- <cmd>` (bounded run, rc of the test, 124 = timeout),
+// `<wrapper> start -- <cmd>` (prints an id) then `<wrapper> wait <id> --max 540` (rc 0 = done, 75 = still
+// running and healthy: call wait again, 124 = STUCK: report it, do not loop). Contract: hard timeout,
+// heartbeat file, result cache keyed by the tree hash + command, one global lock for heavy tests.
+const TEST_WRAPPER = 'bin/test-wrapper.sh'
+// ADJUST 2. Where the project's tests live.
+const TEST_DIR_RE = /^(tests?|spec|__tests__)\//
+// Shell snippet that recovers the run id from a worktree named .../worktrees/<runId>-<n> (used before the build reports its path).
+const RUNID_SHELL = `$(git rev-parse --show-toplevel | sed -E 's#.*/worktrees/(wf_[0-9a-f]+-[0-9a-f]+)-[0-9]+$#\\1#')`
 // Shared text injected in every prompt that runs a test (build, verifier, fix, re-check).
-const BUDGET = `TEST BUDGET (applies to every step; cut duplicate runs, never the verification):
+function budgetFor(runId) {
+  const rid = runId ? runId : RUNID_SHELL
+  return `TEST BUDGET (applies to every step; cut duplicate runs, never the verification):
 - A test that EMBEDS its own mutants (its code loops over mutated copies and reruns itself for each) is a "full suite": it reruns the whole test once per mutant (100+ runs, 25-60 minutes). Read its header to find its two switches: a child mode (the real code alone, no mutants: seconds) and a mutant filter (only the named mutants).
 - FAST MODE (the default at every step) = the test in child mode on the candidate, plus ONLY the mutants the lot adds or whose mutation target (the "needle", the text a mutant rewrites) sits on a line the lot changed (use the filter). Before running, grep that the needle of every existing mutant aimed at a file of the lot is still present verbatim in the candidate: a vanished needle makes the full suite fail, so catch it here in seconds.
-- FULL SUITE = only at the step charged with it (stated below), ONCE, on the final code of that step, detached (nohup setsid <cmd> > file 2>&1 &, then wait for its summary line), never two heavy suites in parallel. Do NOT rerun it "to be sure": if your tree (git write-tree) has the same hash as a tree whose full suite was already measured green, reuse that result and say so.
+- MANDATORY WRAPPER: \`export LOT_RUN_ID=${rid}\` once (so the watcher attaches your processes to this run), then launch every test through \`${TEST_WRAPPER} run -- <cmd>\` (bounded, rc of the test, 124 = timeout) or, for a long test, \`${TEST_WRAPPER} start -- <cmd>\` then \`${TEST_WRAPPER} wait <id> --max 540\` (rc 75 = still running and healthy: call wait again; 124 = STUCK: a finding, do NOT loop). A test that talks to a really SHARED service adds the wrapper's shared switch and runs alone. For the baseline use the tree hash of origin/main so the cache applies.
+- No home-made nohup/setsid, no hand-written wait loop (until ... sleep), no Monitor on a test: the wrapper carries the lock, the hard timeout, the heartbeat and the bounded wait.
+- FULL SUITE = only at the step charged with it (stated below), ONCE, on the final code of that step, through start then wait (never two heavy suites in parallel). The "never twice on an unchanged tree" rule is MECHANICAL: the wrapper cache (key = git write-tree + command) returns the result already measured; do NOT add a no-cache switch "to be sure".
 - Neighbour tests (outside the lot): fast mode once; full only if their mutants target a file of the lot.
-- A test without embedded mutants is fast: run it normally.`
+- A test without embedded mutants is fast: run it normally.
+- A test that embeds mutants and is launched without child mode or filter, and without BENCH_FULL_SUITE=1, refuses in about a second (rc 2): that is intended, switch to fast mode. BENCH_FULL_SUITE=1 is for the mutation verifier and the re-check ONLY.`
+}
+const BUDGET = budgetFor(null)
 const FILES = Array.isArray(args.files) && args.files.length ? args.files.join(' ') : '(see the plan)'
 
-// ADJUST 1 and 2
-const KIT = 'claude-brain/pm-kit'
-const PROFILE = 'claude-brain/pm-kit/profiles/example.conf'
-
 phase('Triage')
-const triage = await agent(
+// Pure decision: the orchestrator knows the plan, so it passes args.decision (+ args.answers): no triage agent.
+function triageFromArgs(a) {
+  if (!a || !['solo', 'mutation', 'full'].includes(a.decision)) return null
+  return { decision: a.decision, answers: Array.isArray(a.answers) ? a.answers : [], source: 'orchestrator' }
+}
+let triage = triageFromArgs(args)
+if (!triage) triage = await agent(
   `Apply this grid to the plan below without reading any file. For each question answer yes/no plus one sentence taken from the plan.
 Q1 does the lot touch 3 or more domains (storage, UI, access control, derived data, scheduled jobs)?
 Q2 would a mistake be SILENT (a quiet permission denial, a silent downgrade, shifted ranking, wrong but self-consistent data, an error only at run time)?
@@ -89,20 +127,13 @@ ${PLAN}`,
     },
     required: ['answers', 'decision'],
   } })
-log(`Triage: ${triage.decision}`)
+log(`Triage: ${triage.decision}${triage.source ? ' (given by the orchestrator, no agent)' : ''}`)
 
-// Pure decision: triage x graph measurement -> which verifiers run.
-// When the graph measured nothing, the default is to ADD the reviewer.
-//   solo + hot file      => no early return, mutation only
-//   solo + unmeasured    => early return, as without a graph
-//   mutation + cold      => mutation; mutation + hot / unmeasured / no graph => mutation + review
-//   full                 => mutation + review
-function reviewPlan(decision, graph) {
-  const hot = !!(graph && graph.measured && Array.isArray(graph.hot_files) && graph.hot_files.length)
-  const unmeasured = !graph || !graph.measured || (Array.isArray(graph.unmeasured) && graph.unmeasured.length > 0)
-  if (decision === 'solo') return hot ? { early: false, keys: ['mutation'], hot, unmeasured } : { early: true, keys: [], hot, unmeasured }
-  if (decision === 'full') return { early: false, keys: ['mutation', 'review'], hot, unmeasured }
-  return { early: false, keys: (hot || unmeasured) ? ['mutation', 'review'] : ['mutation'], hot, unmeasured }
+// Pure decision: triage decision -> which verifiers run. solo => early return, no verifier;
+// anything else => mutation + one merged reviewer.
+function reviewPlan(decision) {
+  if (decision === 'solo') return { early: true, keys: [] }
+  return { early: false, keys: ['mutation', 'review'] }
 }
 
 // Pure decision: does the single fix round run? Only when a synthesis exists, it did not
@@ -111,6 +142,64 @@ function fixPlan(synthesis) {
   const confirmed = synthesis && Array.isArray(synthesis.confirmed) ? synthesis.confirmed : []
   const run = !!synthesis && synthesis.verdict !== 'reject' && confirmed.length > 0
   return { run, findings: run ? confirmed : [] }
+}
+
+// Result returned to the orchestrator: LIGHT (no large nested object). The detail of each agent stays in the run journal.
+function oneLine(x, n) {
+  const t = String(x == null ? '' : x).replace(/\s+/g, ' ').trim()
+  return t.length > n ? t.slice(0, n - 1) + '...' : t
+}
+// Finding contract. kind absent => 'mutation' (compatible with reports that predate the field).
+const kindOf = f => (f && ['mutation', 'lecture', 'decision'].includes(f.kind)) ? f.kind : 'mutation'
+const TEXT_FILE = /\.(md|css|txt|tsv)$/i
+const TEXT_CLAIM = /\b(comment|docblock|label|punctuation|typo\w*|documentation|doc|meta|CSS|text|wording|spelling)\b/i
+// A complete executable command (a sed/perl mutation with its file, a patch, a test through the wrapper or interpreter + script): a lone word ("diff", "sed") is not enough.
+const HAS_SCRIPT = new RegExp('\\bsed\\s+(?:-\\S+\\s+)*([\'"])s.+?\\1\\s+\\S+|\\bpatch\\s+(?:-\\S+\\s+)+\\S+|\\bpatch\\s+\\S+\\s*<|\\bperl\\s+-\\S*[ip]\\S*\\s+([\'"]).+?\\2\\s+\\S+|' + TEST_WRAPPER.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&') + '\\s+(?:run|start)\\b|\\b(?:php|node|bash|python3?)\\s+[\\w.\\/-]+\\.(?:php|mjs|js|sh|py)\\b')
+// A `mutation` finding without a replayable script: reclassified `lecture` when it is about text, else kept and marked no_script.
+function normalizeFinding(f) {
+  const k = kindOf(f)
+  const out = { ...f, kind: k }
+  if (k === 'mutation' && !(typeof f.evidence === 'string' && HAS_SCRIPT.test(f.evidence))) {
+    if (TEXT_FILE.test(String(f.file || '')) || TEXT_CLAIM.test(String(f.claim || ''))) {
+      out.kind = 'lecture'
+      out.reclassed = 'mutation without a script on text => lecture'
+      if (!out.check) out.check = 'to build: a grep/sed -n whose output proves the fix'
+    } else out.no_script = true
+  }
+  return out
+}
+// Splits a confirmed list: actionable (mutation/lecture, normalized) vs decisions (never sent to the fixer).
+function splitConfirmed(list) {
+  const all = (Array.isArray(list) ? list : []).map(normalizeFinding)
+  return { actionable: all.filter(f => f.kind !== 'decision'), decisions: all.filter(f => f.kind === 'decision') }
+}
+const decisionLine = f => oneLine(`${f.file}${Number.isInteger(f.line) ? ':' + f.line : ''} - ${f.claim}`, 200)
+// A re-check item is ok according to its kind (absent => mutation).
+const checkOk = c => !!c && (kindOf(c) === 'lecture' ? c.lecture_ok === true : c.mutation_red === true)
+// The kind that is judged is the CONFIRMED finding's, never the one the re-checker declares: each actionable finding is paired
+// with a check (by claim, then by index); a mutation needs mutation_red, a lecture needs lecture_ok. A finding with no paired
+// check fails. An unpaired check is judged on its own kind.
+function judgeChecks(synthesis, checks) {
+  const acts = splitConfirmed(synthesis && synthesis.confirmed).actionable
+  const used = new Set()
+  const pair = new Array(acts.length).fill(-1)
+  acts.forEach((f, i) => { const j = checks.findIndex((c, k) => !used.has(k) && c && c.claim === f.claim); if (j >= 0) { used.add(j); pair[i] = j } })
+  acts.forEach((f, i) => { if (pair[i] < 0 && i < checks.length && !used.has(i)) { used.add(i); pair[i] = i } })
+  for (let i = 0; i < acts.length; i++) {
+    const c = pair[i] >= 0 ? checks[pair[i]] : null
+    if (!c) return false
+    if (!(acts[i].kind === 'lecture' ? c.lecture_ok === true : c.mutation_red === true)) return false
+  }
+  return checks.every((c, k) => used.has(k) || checkOk(c))
+}
+// Files the fix agent may touch: what the build staged, plus the test files a confirmed finding names.
+function allowedFiles(buildStaged, findings) {
+  const set = new Set(Array.isArray(buildStaged) ? buildStaged : [])
+  for (const f of (Array.isArray(findings) ? findings : [])) {
+    const p = String(f && f.file || '').replace(/^\.\//, '')
+    if (TEST_DIR_RE.test(p)) set.add(p)
+  }
+  return [...set]
 }
 
 // Pure check: files of `after` that are absent from `before`. Empty = a subset, as expected.
@@ -132,29 +221,50 @@ function fixIntegrity(fix, recheck, buildStaged) {
   return problems
 }
 
-let graph = null
-if (triage.decision !== 'full' && Array.isArray(args.files) && args.files.length) {
-  graph = await agent(
-    `Measure whether a file of the lot is among the most depended-on files of the repository. You read NO source file.
-1. Read N from the profile with a plain grep: grep '^PF_GRAPH_HOT_RANK_N=' ${PROFILE} (a file is hot when it is in the top N by in-degree).
-2. Ranking: bash ${KIT}/kernel/graph.sh rank --top N > f 2>&1; echo rc=$? (one "in-degree<TAB>path" line per file, most depended-on first; the rank is the line number). Add --kind K if your profile has several edge kinds and one is the meaningful one.
-3. For EACH file of the lot: bash ${KIT}/kernel/graph.sh summary <file> > f 2>&1; echo rc=$?. Every exit code is read OUTSIDE a pipe.
-   rc 0 = measured: hot if it appears in the ranking (give rank and in_degree), else cold. rc 2, 3, 4 or 5 = NOT measured (put it in unmeasured with the rc and why).
-   Files no extractor reads (tests, generated code, files of a kind the profile has no extractor for) are NOT measured by definition: list them as unmeasured without calling the graph.
-4. measured = true only if at least one file was measured (rc 0). If rank itself exits non-zero, measured = false.
-Files of the lot (args.files): ${args.files.join(' ')}`,
-    { label: 'graph', phase: 'Triage', effort: 'low', schema: {
-      type: 'object',
-      properties: {
-        measured: { type: 'boolean' },
-        hot_files: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, rank: { type: 'integer' }, in_degree: { type: 'integer' } }, required: ['file', 'rank', 'in_degree'] } },
-        unmeasured: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, rc: { type: 'integer' }, why: { type: 'string' } }, required: ['file', 'rc', 'why'] } },
-      },
-      required: ['measured', 'hot_files', 'unmeasured'],
-    } })
+// LIGHT result: at most a few findings, one line each; the detail of every agent stays in the run journal.
+function lightResult(r) {
+  const confirmed = r.synthesis && Array.isArray(r.synthesis.confirmed) ? r.synthesis.confirmed : []
+  const out = {
+    final_verdict: r.final_verdict || null,
+    decision: r.triage ? r.triage.decision : null,
+    worktree: r.build ? r.build.worktree : null,
+    staged: r.build && Array.isArray(r.build.staged) ? r.build.staged : [],
+    findings: confirmed.map(f => oneLine(`${f.severity} ${f.file}${Number.isInteger(f.line) ? ':' + f.line : ''} - ${f.claim}`, 200)),
+  }
+  if (r.fix) {
+    out.fixed = (r.fix.fixed || []).map(x => oneLine(`${x.file} - ${x.claim}`, 200))
+    out.not_fixed = (r.fix.not_fixed || []).map(x => oneLine(`${x.claim} - ${x.why}`, 200))
+  }
+  if (r.recheck) {
+    const checks = Array.isArray(r.recheck.checks) ? r.recheck.checks : []
+    out.recheck = {
+      checks_ok: `${checks.filter(checkOk).length}/${checks.length}`,
+      full_suite_green: r.recheck.full_suite_green,
+      regressions: (r.recheck.regressions || []).map(x => oneLine(x, 200)),
+    }
+  }
+  const gate = x => x ? { lint_rc: x.lint_rc, precommit_rc: x.precommit_rc, gates_after_last_edit: x.gates_after_last_edit } : null
+  if (r.build) {
+    out.gates = { build: gate(r.build) }
+    if (r.fix) out.gates.fix = gate(r.fix)
+    out.deviations = (Array.isArray(r.build.deviations) ? r.build.deviations : []).map(x => oneLine(x, 200))
+  }
+  if (r.synthesis) {
+    out.report = oneLine(r.synthesis.report, 500)
+    out.missed_by_builder = (Array.isArray(r.synthesis.missed_by_builder) ? r.synthesis.missed_by_builder : []).map(x => oneLine(typeof x === 'string' ? x : JSON.stringify(x), 200))
+  }
+  const pre = [...new Set([...(r.reviews || []).flatMap(x => x.preexisting_red || []), ...(r.recheck && r.recheck.preexisting_red ? r.recheck.preexisting_red : [])])]
+  out.preexisting_red = pre.map(x => oneLine(x, 200))
+  out.decisions = (Array.isArray(r.decisions) ? r.decisions : []).map(x => oneLine(x, 200))
+  out.fix_escalated = r.fix_escalated || null
+  out.fix_integrity = (r.fix_integrity || []).map(x => oneLine(x, 200))
+  out.detail = 'The full detail of each agent (evidence, benches, checks_run) is in the run journal (journal.jsonl, one result line per agent; the path is in the Workflow notification).'
+  if (r.error) out.error = r.error
+  return out
 }
-const plan = reviewPlan(triage.decision, graph)
-log(`Graph: ${graph ? (graph.measured ? 'measured' : 'nothing measured') : 'not measured (no files, or the agent died)'}; hot=${graph && graph.hot_files ? graph.hot_files.length : 0}; unmeasured=${graph && graph.unmeasured ? graph.unmeasured.length : 'all'} => ${plan.early ? 'solo, no verifier' : 'verifiers: ' + plan.keys.join('+')}`)
+
+const plan = reviewPlan(triage.decision)
+log(`Verifiers: ${plan.early ? 'solo, no verifier' : plan.keys.join('+')}`)
 
 phase('Build')
 const build = await agent(
@@ -189,30 +299,42 @@ Report the absolute worktree path, the exact list of staged files (git diff --ca
     },
     required: ['worktree', 'staged', 'benches', 'lint_rc', 'precommit_rc', 'gates_after_last_edit', 'deviations'],
   } })
-if (!build) return { triage, graph, build: null, error: 'build agent died - nothing to verify' }
+if (!build) return { triage, build: null, error: 'build agent died - nothing to verify' }
 log(`Build: ${build.worktree}; ${build.staged.length} file(s); pre-commit rc=${build.precommit_rc}; gates after last edit: ${build.gates_after_last_edit}`)
 
 if (plan.early) {
   log('Triage solo: no verifier run - the orchestrator reads the diff itself')
-  return { triage, graph, build, reviews: [], synthesis: null }
+  return lightResult({ triage, build, reviews: [], synthesis: null })
 }
 
 phase('Verify')
+const RUN_ID = (String(build.worktree || '').match(/\/worktrees\/(wf_[0-9a-f]+-[0-9a-f]+)-\d+$/) || [])[1] || null
+const BUDGET_V = budgetFor(RUN_ID)
 const FINDINGS = {
   type: 'object',
   properties: {
     checks_run: { type: 'array', items: { type: 'string' } },
+    preexisting_red: { type: 'array', items: { type: 'string' } },
     findings: { type: 'array', items: { type: 'object', properties: {
+      kind: { type: 'string', enum: ['mutation', 'lecture', 'decision'] },
       severity: { type: 'string', enum: ['blocking', 'should-fix', 'nit'] },
       file: { type: 'string' }, line: { type: 'integer' },
       claim: { type: 'string' }, evidence: { type: 'string' },
-    }, required: ['severity', 'file', 'claim', 'evidence'] } },
+      check: { type: 'string' },
+    }, required: ['kind', 'severity', 'file', 'claim', 'evidence'] } },
   },
   required: ['checks_run', 'findings'],
 }
-const COMMON = `You are an INDEPENDENT, READ-ONLY verifier of a lot built by another agent in the worktree ${build.worktree}. Always compare to origin/main. You modify no file of the worktree or of the main repository: copies and scripts go in your scratch directory. No access to shared databases or remote hosts. Exit codes are read outside pipes. Do not trust the builder's report; measure. A finding is a proof (command + output, or file:line). If everything holds, return no findings and the list of checks you ran.
+const KINDS = `FINDING TYPE (the REQUIRED field \`kind\`):
+- mutation: a defect of BEHAVIOUR (the test stays green although a rule is violated). \`evidence\` MUST hold a REPLAYABLE script: the exact sed/patch command applied to a copy, the test command (through \`${TEST_WRAPPER} run -- ...\`) and the expected rc. Without a script the finding is reclassified as a lecture (text) or marked no_script.
+- lecture: text, comment, docblock, label, doc, CSS, punctuation, meta - NO playable mutation. \`evidence\` MUST hold a grep / sed -n command whose output proves the defect, and \`check\` the command that will prove the fix.
+- decision: a CHOICE that is not the builder's (outside the plan, a product decision). It does NOT go to the fixer; it goes back to the orchestrator and does not fail the verdict.
+Never call a defect on a comment or a label a "mutation": none can be played, the judge is the grep.`
+const COMMON = `You are an INDEPENDENT, READ-ONLY verifier of a lot built by another agent in the worktree ${build.worktree}. Always compare to origin/main. You modify no file of the worktree or of the main repository: copies and scripts go in your scratch directory. No access to shared databases or remote hosts. Exit codes are read outside pipes. You do NOT run the project's pre-commit hook: the builder and the fix agent run it after their last edit, and git runs it again at the real commit. Do not trust the builder's report; measure. A finding is a proof (command + output, or file:line). If everything holds, return no findings and the list of checks you ran.
 
 Builder's report: ${JSON.stringify({ staged: build.staged, benches: build.benches, deviations: build.deviations })}
+
+${KINDS}
 
 PLAN:
 ${PLAN}`
@@ -220,10 +342,10 @@ ${PLAN}`
 const VERIFIERS = [{ key: 'mutation', prompt: `${COMMON}
 
 Angle: MUTATION. A green test proves nothing until it has seen the defect it guards go red.
-${BUDGET}
-Step charged with the FULL SUITE: YOU, once, on the candidate as you receive it (if a fix round follows, the re-check runs its own on the final code).
+${BUDGET_V}
+Step charged with the FULL SUITE: YOU, once, on the candidate as you receive it (if a fix round follows, the re-check runs its own on the final code). Your full suite is launched with BENCH_FULL_SUITE=1 (e.g. \`${TEST_WRAPPER} start --timeout 3600 -- env BENCH_FULL_SUITE=1 <test cmd>\`); without it an embedding test refuses (rc 2).
 1. Re-run each test yourself IN FAST MODE against origin/main and against the candidate; confirm the announced exit codes. Then start the full suite of the lot's tests ONCE on the candidate, detached, and craft your mutants while it runs; its failures are findings (including "needle present 0 times").
-2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes - and re-run the test on it in child mode (the test on your mutated copy, without its own embedded mutants; never the full suite). Aim for 4 to 8 targeted mutations, not noise.
+2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes - and re-run the test on it in child mode (the test on your mutated copy, without its own embedded mutants; never the full suite). Aim for 4 to 8 targeted mutations, not noise. A test that is red the same way on origin/main goes in preexisting_red, not in findings; a real regression is a finding.
 3. Any mutation that leaves the test green is a finding (should-fix; blocking if it is the original defect), with the exact mutation (sed or diff) and the output.
 4. Also read the test: tautologies, an empty set compared to an empty set, inclusion checked in one direction only, a missing function that is a fatal error instead of a failure.` }]
 
@@ -244,7 +366,7 @@ const nFind = reviews.reduce((n, r) => n + r.findings.length, 0)
 log(`Verification: ${reviews.length} report(s), ${nFind} finding(s)`)
 
 phase('Synthesis')
-const synthesis = await agent(
+let synthesis = await agent(
   `Synthesis of the lot ${LOT}, READ-ONLY (no edit, no commit).
 Builder: ${JSON.stringify(build, null, 2)}
 Verifiers: ${JSON.stringify(reviews, null, 2)}
@@ -252,7 +374,7 @@ Verifiers: ${JSON.stringify(reviews, null, 2)}
 De-duplicate. Re-verify YOURSELF each blocking / should-fix finding in ${build.worktree} (one command is enough): confirmed / refuted.
 Return the structured result:
 - verdict: 'ready' (nothing to fix) | 'needs_fixes' | 'reject';
-- confirmed: each re-checked finding with severity (blocking | should-fix), file, line if known, claim, evidence, fix. When the finding comes from the mutation verifier, evidence MUST contain the exact mutation (sed command or diff) so it can be re-applied later;
+- confirmed: each re-checked finding with kind (mutation | lecture | decision, kept from the verifier), severity (blocking | should-fix), file, line if known, claim, evidence, fix, and check for a lecture. For kind mutation, evidence MUST contain the exact mutation (sed command or diff) so it can be re-applied later; for kind lecture, the grep/sed -n command and its output, and check = the command that will prove the fix; a decision stays a decision (it will not go to the fixer);
 - refuted: one line each;
 - missed_by_builder: what the builder had missed (absent from its deviations) - that is the measure of what the workflow reported;
 - report: short text for the orchestrator: verdict, confirmed findings (file:line + proposed fix), refuted ones, what the builder missed; if gates_after_last_edit is false, say so first. End the report with this list, unchanged except steps 2 and 6:
@@ -267,16 +389,28 @@ Return the structured result:
     properties: {
       verdict: { type: 'string', enum: ['ready', 'needs_fixes', 'reject'] },
       confirmed: { type: 'array', items: { type: 'object', properties: {
+        kind: { type: 'string', enum: ['mutation', 'lecture', 'decision'] },
         severity: { type: 'string', enum: ['blocking', 'should-fix'] },
         file: { type: 'string' }, line: { type: 'integer' },
         claim: { type: 'string' }, evidence: { type: 'string' }, fix: { type: 'string' },
-      }, required: ['severity', 'file', 'claim', 'evidence', 'fix'] } },
+        check: { type: 'string' },
+      }, required: ['kind', 'severity', 'file', 'claim', 'evidence', 'fix'] } },
       refuted: { type: 'array', items: { type: 'string' } },
       missed_by_builder: { type: 'array', items: { type: 'string' } },
       report: { type: 'string' },
     },
     required: ['verdict', 'confirmed', 'refuted', 'missed_by_builder', 'report'],
   } })
+
+// Normalize the finding contract in plain JS: reclassify a mutation with no script on text, set the decisions aside.
+let decisions = []
+if (synthesis) {
+  const sp = splitConfirmed(synthesis.confirmed)
+  const onlyDecisions = synthesis.verdict === 'needs_fixes' && sp.actionable.length === 0 && sp.decisions.length > 0
+  synthesis = { ...synthesis, confirmed: sp.actionable, decisions: sp.decisions.map(decisionLine), verdict: onlyDecisions ? 'ready' : synthesis.verdict }
+  decisions = synthesis.decisions
+  if (decisions.length) log(`Decisions for the orchestrator (not sent to the fixer, no effect on the verdict): ${decisions.length}`)
+}
 
 // One bounded fix round. It never runs twice: whatever is left goes back as needs_fixes.
 const fp = fixPlan(synthesis)
@@ -289,6 +423,7 @@ if (!fp.run) {
 } else {
   phase('Fix')
   const WT = build.worktree
+  const ALLOWED = allowedFiles(build.staged, fp.findings)
   log(`Fix: one Sonnet round on ${fp.findings.length} confirmed finding(s) in ${WT}`)
   // No isolation here: isolation 'worktree' would create a NEW worktree. The agent works
   // in the build worktree by absolute path, so the guard below is a hard one.
@@ -297,9 +432,10 @@ if (!fp.run) {
 - EVERY Bash command starts with cd "${WT}" && ; every Edit/Write uses an absolute path starting with ${WT}/.
 - BEFORE any edit run: cd "${WT}" && test "$(git rev-parse --show-toplevel)" = "${WT}"; echo rc=$?  If rc is not 0, edit NOTHING, set toplevel_ok=false and a non-empty error.
 - Right after that guard, BEFORE any edit: cd "${WT}" && git write-tree > f 2>&1; echo rc=$?  and report the hash read from f as tree_before.
-- Modify only these staged files: ${JSON.stringify(build.staged)}. Create no new file.
-- Fix each confirmed finding below. You NEVER run the full suite of a test that embeds mutants (the re-check runs it once on your final code).
-${BUDGET}
+- Modify only these files: ${JSON.stringify(ALLOWED)} = the files the build staged, plus the test files a confirmed finding NAMES (a neighbouring test the lot broke, or that the finding targets: you MAY fix it, then git add that exact file). Any other test file stays forbidden. Create no new file.
+- Fix each confirmed finding below. By kind: mutation => the exact mutation is in evidence, your fix must make the test go RED under it (a no_script finding: build the mutation first, add the assertion that turns it red); lecture => the check command must prove the fix (e.g. a grep -c that returns 0). Decision findings are NOT passed to you. A finding you cannot fix goes in not_fixed with the reason. You NEVER run the full suite of a test that embeds mutants (the re-check runs it once on your final code).
+${BUDGET_V}
+- Step charged with the full suite: NOT YOU (the re-check runs it once on your final code). Never run the full suite of an embedding test.
 - AFTER your LAST edit, and not before: re-run EVERY test of this list IN FAST MODE (child mode, plus the mutants you add or that the finding targets, via the filter) against the candidate (exact commands): ${JSON.stringify(build.benches.map(b => b.cmd))}; run the project's linters on each touched file; stage the exact files (git add <files>, never a blanket add); run the project's pre-commit hook. Then report staged (git diff --cached --name-only, re-read after your last add) and tree_after (cd "${WT}" && git write-tree, run after that last add). Every exit code is read OUTSIDE a pipe (cmd > file 2>&1; echo "rc=$?").
 - Commit nothing, push nothing, deploy nothing, touch no shared database or remote host.
 
@@ -308,7 +444,7 @@ ${JSON.stringify(fp.findings, null, 2)}
 
 PLAN (context):
 ${PLAN}`,
-    { label: 'fix', phase: 'Fix', model: 'sonnet', schema: {
+    { label: `fix:${LOT}`, phase: 'Fix', model: 'sonnet', schema: {
       type: 'object',
       properties: {
         toplevel_ok: { type: 'boolean' },
@@ -325,11 +461,11 @@ ${PLAN}`,
       },
       required: ['toplevel_ok', 'error', 'fixed', 'not_fixed', 'staged', 'benches', 'lint_rc', 'precommit_rc', 'gates_after_last_edit', 'tree_before', 'tree_after'],
     } })
-  const stray = fix ? outsideStaged(fix.staged, build.staged) : []
+  const stray = fix ? outsideStaged(fix.staged, ALLOWED) : []
   if (!fix) escalated = 'fix agent died'
   else if (fix.error) escalated = `fix agent error: ${fix.error}`
   else if (!fix.toplevel_ok) escalated = 'fix agent refused: git toplevel is not the build worktree'
-  else if (stray.length) escalated = `fix staged file(s) outside the build: ${stray.join(', ')}`
+  else if (stray.length) escalated = `fix staged file(s) outside the build and the cited test files: ${stray.join(', ')}`
   if (escalated) {
     log(`Fix escalated, no re-check: ${escalated}`)
   } else {
@@ -338,19 +474,20 @@ ${PLAN}`,
 
 Angle: RE-CHECK of the single fix round already applied in ${WT}. Fix report: ${JSON.stringify(fix)}
 Findings that were confirmed: ${JSON.stringify(fp.findings)}
-${BUDGET}
-Step charged with the FULL SUITE: YOU, once, on the final code (the last of the whole lot). Start it detached at the beginning and do step 1 while it runs.
-1. For EACH finding the fix report lists as fixed: re-apply, in a COPY in your scratch directory, the original mutation taken from its evidence. It must now make the test go RED in child mode (mutation_red = true).
-2. The full suite started above, against the fixed candidate: a fix can regress another criterion. It is the ONLY full suite of this step. Everything must be green. List any regression.
+${BUDGET_V}
+Step charged with the FULL SUITE: YOU, once, on the final code (the last of the whole lot). Launch it with BENCH_FULL_SUITE=1 (e.g. \`${TEST_WRAPPER} start --timeout 3600 -- env BENCH_FULL_SUITE=1 <test cmd>\`) at the beginning, then \`wait <id> --max 540\` (called again while rc 75; 124 = STUCK => full_suite_green=false and a named regression), and do step 1 while it runs.
+1. For EACH finding the fix report lists as fixed, by its kind (copy the kind into the check): mutation => re-apply, in a COPY in your scratch directory, the original mutation taken from its evidence; the test in child mode must now go RED (mutation_red = true only if you saw it go red; a no_script finding: build the equivalent mutation and say so in evidence). lecture => replay the finding's \`check\` command on the fixed worktree: lecture_ok = true only if its output proves the fix (no mutation to play for text).
+2. The full suite started above, against the fixed candidate: a fix can regress another criterion. It is the ONLY full suite of this step. full_suite_green = NO REGRESSION against origin/main: a test red on the candidate is replayed on origin/main; red there in the same way (same failures) it does not count: list it in preexisting_red; otherwise (green on origin/main, or not measured) it is a regression: list it in regressions and set full_suite_green = false.
 3. MEASURE the worktree, do not trust the fix report (every command starts with cd, exit codes read outside a pipe):
    - staged_measured = git -C "${WT}" diff --cached --name-only (index against the worktree HEAD, which is how the build listed its staged files; if HEAD is not origin/main use git -C "${WT}" diff --cached origin/main --name-only instead, and say which one you chose);
    - tree_measured = git -C "${WT}" write-tree;
    - wt_changed = (tree_measured differs from ${JSON.stringify(fix.tree_before)}), an exact comparison with the fix agent's tree_before.`,
-      { label: 'recheck', phase: 'Fix', schema: {
+      { label: `recheck:${LOT}`, phase: 'Fix', schema: {
         type: 'object',
         properties: {
-          checks: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, mutation_red: { type: 'boolean' }, evidence: { type: 'string' } }, required: ['claim', 'mutation_red', 'evidence'] } },
+          checks: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, kind: { type: 'string', enum: ['mutation', 'lecture'] }, mutation_red: { type: 'boolean' }, lecture_ok: { type: 'boolean' }, evidence: { type: 'string' } }, required: ['claim', 'kind', 'evidence'] } },
           full_suite_green: { type: 'boolean' },
+          preexisting_red: { type: 'array', items: { type: 'string' } },
           regressions: { type: 'array', items: { type: 'string' } },
           staged_measured: { type: 'array', items: { type: 'string' } },
           tree_measured: { type: 'string' },
@@ -359,20 +496,21 @@ Step charged with the FULL SUITE: YOU, once, on the final code (the last of the 
         required: ['checks', 'full_suite_green', 'regressions', 'staged_measured', 'tree_measured', 'wt_changed'],
       } })
     if (recheck) {
-      integrity = fixIntegrity(fix, recheck, build.staged)
+      integrity = fixIntegrity(fix, recheck, ALLOWED)
       for (const pb of integrity) log(`Fix integrity: ${pb}`)
     }
   }
 }
 
-// Final verdict: 'ready' only when the synthesis was ready with nothing confirmed, or the
-// fix round ran, nothing escalated, nothing left unfixed, every mutation red, suite green.
+// Final verdict: 'ready' only when the synthesis was ready with nothing confirmed, or the fix round ran, nothing escalated,
+// nothing left unfixed, every confirmed finding judged on ITS OWN kind (judgeChecks), full suite free of regressions.
 let final_verdict = 'needs_fixes'
 if (synthesis && synthesis.verdict === 'reject') final_verdict = 'reject'
 else if (synthesis && synthesis.verdict === 'ready' && synthesis.confirmed.length === 0) final_verdict = 'ready'
 else if (fp.run && !escalated && fix && recheck && fix.not_fixed.length === 0 &&
-         recheck.checks.length > 0 && recheck.checks.every(c => c.mutation_red) && recheck.full_suite_green &&
+         fix.fixed.length > 0 && recheck.checks.length >= fix.fixed.length &&
+         judgeChecks(synthesis, recheck.checks) && recheck.full_suite_green &&
          fix.gates_after_last_edit && integrity.length === 0) final_verdict = 'ready'
 log(`Final verdict: ${final_verdict}${escalated ? ' (fix escalated: ' + escalated + ')' : ''}`)
 
-return { triage, graph, build, reviews, synthesis, fix, recheck, fix_integrity: integrity, final_verdict }
+return lightResult({ triage, build, reviews, synthesis, decisions, fix, recheck, fix_escalated: escalated, fix_integrity: integrity, final_verdict })

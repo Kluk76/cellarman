@@ -168,6 +168,14 @@ run tmo bash "$KITREL/kernel/pm-preflight.sh" --conf
 { [ "$RC" = 3 ] && has 'needs a value' && lacks 'unbound'; }; check A11 "pm-preflight --conf without a value: usage error, exit 3 (rc=$RC)" $?
 run bash "$KITREL/kernel/host-sweep.sh" --self-test
 { [ "$RC" = 0 ] && has 'host-sweep --self-test: OK'; }; check HOST "host-sweep.sh --self-test: only the old orphan dies, nothing is left behind (rc=$RC)" $?
+if [ "$(uname -s)" != Linux ]; then
+  skip LOTW "lot-watch.sh --self-test needs /proc (Linux only; not measured on $(uname -s))"
+elif ! command -v python3 >/dev/null 2>&1; then
+  skip LOTW "lot-watch.sh --self-test needs python3"
+else
+  run bash "$KITREL/kernel/lot-watch.sh" --self-test
+  { [ "$RC" = 0 ] && has 'lot-watch --self-test: OK' && lacks 'FAIL '; }; check LOTW "lot-watch.sh --self-test: every signal fires and stays quiet on its polarity case, nothing is left behind (rc=$RC)" $?
+fi
 run bash "$KITREL/kernel/pm-preflight.sh" --no-fetch --self-test
 { [ "$RC" = 0 ] && has 'pm-preflight --self-test: OK'; }; check HOST "pm-preflight --self-test: host section warns, never stops, kills nothing (rc=$RC)" $?
 run tmo bash "$KITREL/kernel/ownership-lint.sh" --dev
@@ -1245,7 +1253,7 @@ cd "$PROJ" 2>/dev/null || true
 ###############################################################################
 cd "$C" || exit 64
 V="$(tr -d ' \n' < VERSION)"
-{ [ "$V" = 0.4.6 ]; }; check 16 "VERSION is 0.4.6 (got '$V')" $?
+{ [ "$V" = 0.5.1 ]; }; check 16 "VERSION is 0.5.1 (got '$V')" $?
 { grep -q "^## \[$V\] - " CHANGELOG.md && ! grep -q '^## \[Unreleased\]' CHANGELOG.md; }; check 16 "CHANGELOG has a dated entry for the VERSION and no Unreleased section" $?
 for w in 'Exit code 3 means' 'past `PF_ARB_STOP_DAYS` are an ambient WARN' 'does not push unless asked' 'ambient' 'Solo mode' '--ambient-full' 'graph.sh' 'PF_GRAPH_ROWS_MAX'; do
   grep -qF -- "$w" CHANGELOG.md; check 16 "CHANGELOG 'Behaviour changes' mentions: $w" $?
