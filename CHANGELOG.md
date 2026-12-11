@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.2] - 2026-12-11
+
+`lot-watch.sh` now watches a resumed run. `PROTOCOL.md` did not change. To adopt: copy the new
+`pm-kit/kernel/lot-watch.sh`.
+
+### Fixed
+
+- `pm-kit/kernel/lot-watch.sh`: a run resumed with `resumeFromRunId` keeps its runId, and the harness
+  writes `workflows/<runId>.json` only when a run ends, so during the whole resume that file still
+  carries the first attempt's terminal state. `--wait` read it 3 s after a relaunch and exited
+  "finished, no alert" while the resume ran for an hour unwatched. A journal newer than the end
+  file (2 s tolerance) now marks the run active (RESUMED line in the report; it can be ABANDONED
+  like a run without an end file). The journal alone is compared: an agent transcript is sometimes
+  flushed 3-4 s after the end file (3 finished runs out of 482 measured). `--wait` also measures
+  once more after `--every` when the run looks finished on its first measure. Self-test: 6 new
+  cases; removing either fix turns them red.
+
 ## [0.5.1] - 2026-12-11
 
 The lot workflow gets a watcher that outlives its session, a lighter and typed result, and a test
