@@ -4,6 +4,53 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.1] - 2026-12-11
+
+The lot workflow gets a watcher that outlives its session, a lighter and typed result, and a test
+budget that is enforced instead of requested. `PROTOCOL.md` did not change. To adopt: copy the new
+`pm-kit/kernel/lot-watch.sh` (Linux only; python3 and `/proc` are required, macOS exits 3
+"not measured"); optionally set the `PF_LOT_*` keys documented in `profiles/example.conf` (all
+off or defaulted until you do); if you use the example workflow, copy the new
+`skeleton/workflow-lot.example.js` over yours and set its three ADJUST constants (the test
+wrapper, the tests directory, the linters); read L26 to L29 if your agents run lots in the
+background.
+
+### Added
+
+- `pm-kit/kernel/lot-watch.sh`: watches Claude Code Workflow runs and reports lots that go wrong
+  as alerts that start with `ALERT`: SILENT (idle transcript and no process), LONG
+  (agent active too long), FULLSUITE (a test embedding its mutants running in a guarded phase
+  without child mode), STUCK (a wait with no result and no CPU between two snapshots, or a stale
+  heartbeat), TOOMANY (too many active lots), plus the information line ABANDONED (dead session,
+  never an alert). `--run <id> --wait` follows one lot and exits 0 or 4 when it ends;
+  `--watch-all` is one pass for a timer, with alert and done hooks (`PF_LOT_ALERT_CMD`,
+  `PF_LOT_DONE_CMD`) and a dead-man `last-pass`; `--summary`; `--self-test` (a fake session tree
+  and real `sleep` processes, one polarity case per signal). It reads the profile through
+  `profile-lib.sh` like the other kernel scripts, and works without one. Linux only.
+- `profiles/example.conf`: the `PF_LOT_*` keys, each with its default and one comment line;
+  `tests/conf-surface.sh` reads `lot-watch.sh`.
+- `pm-kit/LESSONS.md`, L26 to L29: a watcher that dies with its session (timer, sweep, detached
+  locked copy), parallel mutants under flock tokens (25 min to 6.6 min, 535 s to 140 s), one
+  scratchpad folder per run, and judging the real test process rather than its wrapper.
+- `tests/smoke.sh`, case LOTW: runs the `lot-watch.sh --self-test` (skipped, with a visible SKIP,
+  on macOS or without python3).
+
+### Changed
+
+- `skeleton/workflow-lot.example.js`: the `graph` agent is removed (the second reviewer now
+  runs for every non-solo decision); `args.decision` skips the triage agent; the result is
+  light (under 4k characters, the detail stays in the run journal); findings are typed
+  (`kind` = mutation | lecture | decision) and the verdict is judged on the kind of the
+  confirmed finding; the fix agent may edit the test files a confirmed finding names; the test
+  budget now requires a test wrapper (`LOT_RUN_ID`, timeout, heartbeat, cache) and reserves
+  `BENCH_FULL_SUITE=1` for the mutation verifier and the re-check; verifiers no longer run the
+  pre-commit hook; agent labels are `build:`, `fix:` and `recheck:` so that `lot-watch.sh`
+  can tell the re-check, which may run the full suite once, from the fixer.
+- `profiles/example.conf`: `PF_GRAPH_HOT_RANK_N` is no longer read by the example workflow; the key
+  stays for an orchestrator that chooses `args.decision` from `graph.sh rank`.
+- `README.md`: the kernel table lists `lot-watch.sh`; the section on the workflow example no longer
+  describes a graph agent.
+
 ## [0.5.0] - 2026-12-11
 
 Memory hygiene becomes automatic, and the doctor stops hiding how many files are over the cap.

@@ -418,3 +418,103 @@ What held up:
   `<base>/<base>-part-NN.md`, each with its own trigger line; relative links gain `../`; byte-for-byte
   conservation is verified before anything is committed.
 
+## L26. A watcher that lives only while a session relaunches it cannot see a dead lot
+
+`pm-kit/kernel/lot-watch.sh --run <runId> --wait`, launched in the background after
+a lot, watches that lot. It dies with the session that started it. On the origin
+project a lot ran for an hour and a half before anyone saw that its build agent
+was replaying nine full test suites, and another lot died without any alert. A
+watcher that only exists while a session relaunches it cannot see a lot whose
+session is gone: no process, no end file, nothing to attach to.
+
+What held up:
+
+- **A timer, not a session.** A `systemd --user` timer (every 5 to 10 minutes)
+  runs `lot-watch.sh --watch-all`: one pass over every active run of the project,
+  a hook per new alert (`PF_LOT_ALERT_CMD`), a hook per run that ended
+  (`PF_LOT_DONE_CMD`), and a `last-pass` timestamp. No timer, no `last-pass`: the
+  report and `--summary` say "automatic watch silent" once it is older than
+  `PF_LOT_DEADMAN_MIN`. A watcher needs a dead-man switch, or a stopped timer
+  looks exactly like a quiet day.
+- **The end of a run triggers a sweep.** The done hook removes what the run left
+  (finished worktrees, orphaned test processes, scratch copies of trees). A run
+  without an end file whose session transcript and agent transcripts have all been
+  still for two hours, with no attached process, is reported as ABANDONED (an
+  information line, never an alert) and swept once like a finished run.
+- **The timer runs from a detached, LOCKED copy of the kit**, not from a
+  developer's working tree: a `git worktree add --detach <dir> origin/main`, then
+  `git worktree lock <dir>` so that no prune or sweep deletes it, and the timer's
+  command first moves it to the current `origin/main` (`git fetch`, then
+  `git checkout --detach origin/main`) on every pass. The unit then runs the
+  committed script, never a half-edited one, and a pushed fix reaches it by itself.
+  `lot-watch.sh` finds the project's Claude folder from the repository's COMMON git
+  directory, so it gives the same answer from the copy and from the main checkout.
+- **Dedupe across the two forms.** `--wait` and `--watch-all` share one memory
+  (`PF_LOT_STATE_DIR`, keyed by alert type, run and agent, not by the text with its
+  changing duration), so a pager is not called twice for one alert; an alert that
+  went away and came back is sent again.
+
+macOS has no `/proc`: the script exits 3, "not measured: needs /proc (Linux)", and
+claims nothing.
+
+## L27. Mutants embedded in a test run in series; launch them in parallel, under tokens
+
+L24 cuts the duplicate full suites. The one that remains is still serial: a test
+that embeds its mutants plays them one after another. Measured on the origin
+project: a full suite of about 25 minutes became 6.6 minutes, and another of 535
+seconds became 140 seconds, with the same verdicts, by changing the launcher and
+nothing in the tests' meaning.
+
+What held up:
+
+- **A parallel launcher with global tokens.** The mutants are fanned out to a small
+  number of workers; the number of heavy tests running at once is capped by `flock`
+  tokens that live outside any one run (a tmpfs directory), so two lots of the same
+  machine cannot each start their own pool and exhaust the memory. Keep the cap low
+  (two to four), as L23 says.
+- **Stop at the first FAIL of a mutant.** A mutant is killed as soon as one
+  assertion goes red; the rest of that mutant's test is wasted time. The summary
+  line still names every surviving mutant.
+- **The full suite is opt-in.** An embedding test refuses to start without a child
+  mode or a filter unless a switch (`BENCH_FULL_SUITE=1`) is set, exit code 2 in
+  about a second. Only the mutation verifier and the re-check set it. L24's "never
+  in the builder" stops being a sentence in a prompt and becomes a refusal.
+- **A wrapper for every test**: hard timeout, exit code read for you, a heartbeat
+  file (what `lot-watch.sh` reads as `PF_LOT_HB_DIR`), and a result cache keyed by
+  the tree hash plus the command, so "never twice on an unchanged tree" is
+  mechanical.
+
+## L28. Two lots of one session share a scratchpad
+
+Claude Code gives a session one scratchpad directory, and every lot started in
+that session uses it. Small lots run side by side (see the workflow example), so
+their agents write into the same directory with the same habitual file names:
+`f`, `out.txt`, the copy of a file at `origin/main`. One agent can then read, or
+delete, the result file of another lot's agent. The origin project noticed it when
+writing the end-of-run sweep, which must not remove a scratchpad folder while
+another run of the session is still active; it did not record a wrong verdict, so
+treat this as a hazard seen from the design, not as a measured incident.
+
+Give every agent its own subfolder: `$S/<runId>/` (`S` = the scratchpad), created
+first, used for every copy, script and output, and never `$S` itself. The run id is
+in the worktree's name, so an agent can derive it without being told. The same
+folder name is what the done hook of L26 removes at the end of the run.
+
+## L29. A full-suite alert must judge the real test process, not its envelope
+
+`lot-watch.sh` alerts when a process that runs a test embedding its mutants has no
+child-mode variable in its environment during a build or fix phase. The first
+version fired on tests that were correctly filtered (measured on the origin
+project, 11 December 2026). The command line of a wrapper
+carries the test's path as an argument, but the variable sits in the environment of
+the process the wrapper starts, not of the wrapper: `timeout 540 env X_BENCH_CHILD=1
+runner.sh test.php` has the path on three processes and the variable on one. The
+agent's own `sh -c "..."` shell is the same: it names the test, it does not run it.
+
+The rule: judge only the process that actually executes the test. Skip a shell
+`-c`, a launch wrapper (`timeout`, `env`, `nice`, `nohup`, `setsid`, `stdbuf`,
+`ionice`, `flock`, `time`, `chrt`, `taskset`) and a `.sh` script; the descendant is
+judged in its place, and a bare test next to a wrapper still fires. Skip a test that
+does not exist at `origin/main` (new in the lot: its mutants are the lot's own).
+Prove each case by polarity: the `--self-test` has one fixture per skipped shape and
+one that must still fire.

@@ -323,6 +323,7 @@ written outside list items, and which shipped hooks are wired in
 | `pm-kit/init.sh` | Installs the kit into a repository for a project name and a developer initial. Idempotent, never overwrites, `--dry-run`. |
 | `pm-kit/kernel/pm-preflight.sh` | The pre-flight. Exit 0 / 1 / 2, and 3 when it did not run. |
 | `pm-kit/kernel/host-sweep.sh` | Lists, and with `--apply` kills by PID, the orphaned test processes the profile's `PF_HOST_PROC_PATTERNS` match and that are older than the age limit. Dry run by default; `--self-test` starts fake processes. The pre-flight's host section (keys in `profiles/example.conf`) names it and kills nothing. macOS: not tested. |
+| `pm-kit/kernel/lot-watch.sh` | Watches Claude Code Workflow runs ("lots"): SILENT, LONG, FULLSUITE (a test embedding its mutants running where it must not), STUCK and TOOMANY alerts, ABANDONED as information. `--run <id> --wait` follows one lot, `--watch-all` is one pass for a timer (alert and done hooks, dead-man `last-pass`), `--self-test` uses a fake session tree. Keys `PF_LOT_*` in `profiles/example.conf`. Linux only (reads `/proc`, needs python3); on macOS it exits 3, "not measured". Exit 0 / 4 (alert) / 1 / 3. |
 | `pm-kit/kernel/rails-index.sh` | Generates the rails table from the index. Exit 0 / 1 (declared expansion unmeasured) / 2 / 3. |
 | `pm-kit/kernel/graph.sh` | The dependency graph: builds the edge file from the profile's extractors and answers `affected`, `summary`, `rank`, `path`. Exit 0 / 3 / 4 / 2 / 5 / 64; see "Dependency graph". |
 | `pm-kit/profiles/extractors/` | Two example extractors for `graph.sh` (`php-include-edges.sh`, `sql-table-edges.sh`). Examples, not kernel: the kernel runs whatever command the profile names. |
@@ -343,7 +344,7 @@ written outside list items, and which shipped hooks are wired in
 | `skeleton/hooks/pm-consult-nudge.sh` | Optional SessionStart reminder. |
 | `skeleton/hooks/pm-report-back-gate.sh` | Optional one-shot gate on report-back consults. Off by default. |
 | `skeleton/hooks/bash-guard.sh`, `bash-guard.cases` | PreToolUse(Bash) guard for the agent's shell tool: refuses `--no-verify`, a changed `core.hooksPath`, a blanket `git add`, and a success message after a piped command; warns on an exit code read through a pipe. `init.sh` installs both files; the pre-flight watches it through `PF_AGENT_GUARDS` (tracked, wired, `--self-test` green). |
-| `skeleton/workflow-lot.example.js` | Opt-in example Claude Code Workflow script (triage, isolated build, mutation verifier, graph-driven second reviewer, synthesis). Not installed by `init.sh`, not run by the tests. See "Using the graph to decide review depth". |
+| `skeleton/workflow-lot.example.js` | Opt-in example Claude Code Workflow script (triage decision, isolated build, mutation verifier, second reviewer, synthesis, one bounded fix round, typed findings, light result). Not installed by `init.sh`, not run by the tests. See "Using the graph to decide review depth". |
 | `skeleton/pm-sync.example.sh` | Session-scoped memory commit and guarded push. |
 | `skeleton/*.example*`, `skeleton/index-seed.md` | Templates for the index, claims, ownership map, arbitration register, git attributes, gitignore, pre-commit hook, launcher. |
 
@@ -446,15 +447,17 @@ not "who depends on X at run time".
 ### Using the graph to decide review depth
 
 `skeleton/workflow-lot.example.js` is an opt-in example of a Claude Code Workflow
-script that uses `graph.sh` to decide how much review a unit of work gets. After a
-triage grid, an agent runs `graph.sh rank` and `graph.sh summary` on the files of the
-lot; a file is "hot" when it is in the top N by in-degree, with N read from
-`PF_GRAPH_HOT_RANK_N` in your profile (`profiles/example.conf`, section 13; set it
-from your own `rank` output, where the count drops sharply). A hot file, or a graph
-that measured nothing, adds a second reviewer on top of the mutation verifier. The
-setting is read by the example workflow only, never by the kernel. `init.sh` does not
-install the example; copy it to `.claude/workflows/lot.js` and adjust the paths at its
-top. The workflow example is not executed by the kit's test suite.
+script for one planned lot. Since 0.5.1 it no longer runs a graph agent: the
+orchestrator passes `args.decision` (`solo`, `mutation` or `full`), and every
+non-solo decision gets the mutation verifier plus one merged reviewer. The graph is
+still the right tool to choose that decision: run `graph.sh rank` and
+`graph.sh summary` on the files of the lot before launching it, and treat a file
+in the top N by in-degree (`PF_GRAPH_HOT_RANK_N` in `profiles/example.conf`,
+section 13, read by no script) as a reason to pass `full`. `init.sh` does not
+install the example; copy it to `.claude/workflows/lot.js` and set its three ADJUST
+constants. The workflow example is not executed by the kit's test suite. To watch
+the lots it launches, run `lot-watch.sh --run <runId> --wait` in the background
+(and, for lots whose session ends, `--watch-all` from a timer); see L26 to L29.
 
 ## Limits
 
