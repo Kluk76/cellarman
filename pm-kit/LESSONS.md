@@ -396,3 +396,25 @@ What held up:
 The guarantee is unchanged: every mutant still runs against the final code,
 once. `skeleton/workflow-lot.example.js` carries this as one `BUDGET` text
 injected in the builder, verifier, fix and re-check prompts.
+
+## L25. Memory hygiene that depends on someone noticing is never done
+
+Measured on the origin project: 55 topic files stood past the doctor's 80 KB cap and nobody saw
+it. The doctor listed only ten of them (`head -10`), without a count, among about 150 other
+warnings; the files kept growing, and a manual pass later cut them all in one session.
+
+What held up:
+
+- **The check says the total.** Check 6 now prints one distinctive line, `MEMORY HYGIENE DUE: N
+  topic file(s) over X KB (largest ...)`, then the ten largest and `... and N more`. A truncated
+  list that does not say it is truncated reads as "ten files", not "fifty-five".
+- **The PM does the work, not the human.** The kernel's "Memory hygiene" paragraph makes three
+  duties automatic: split on write at `${TOPIC_SPLIT_AT}` (below the doctor's cap, so a file never
+  reaches it), catch-up in the same consultation when the doctor reports a file over
+  `${TOPIC_CAP}`, and an alert (`MEMORY HYGIENE DUE` as the first line of the reply) only when a
+  split could not be done.
+- **The split method is fixed**: the file stays at its path as a pivot (title, trigger line,
+  current state, list of compartments, rule for the next entry); the rest moves verbatim to
+  `<base>/<base>-part-NN.md`, each with its own trigger line; relative links gain `../`; byte-for-byte
+  conservation is verified before anything is committed.
+

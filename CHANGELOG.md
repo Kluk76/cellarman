@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.0] - 2026-12-11
+
+Memory hygiene becomes automatic, and the doctor stops hiding how many files are over the cap.
+`PROTOCOL.md` changed: the kernel has a new paragraph and the bindings table two new rows. To
+adopt: re-paste the kernel block into your agent file, add the rows `${TOPIC_CAP}` (equal to
+`PM_TOPIC_WARN`) and `${TOPIC_SPLIT_AT}` (about 70 KB) to its bindings table, and re-copy
+`doctor.sh`. Doctor check 13 reports the missing rows or the stale kernel until you do.
+
+### Added
+
+- `pm-kit/PROTOCOL.md`, kernel, Memory: "Memory hygiene is yours, and automatic". Split on write
+  past `${TOPIC_SPLIT_AT}`; catch-up in the same consultation when the doctor reports a file over
+  `${TOPIC_CAP}`; the first line of the reply is `MEMORY HYGIENE DUE: ...` only when a split could
+  not be done. New bindings rows `${TOPIC_CAP}` and `${TOPIC_SPLIT_AT}` (also in
+  `skeleton/agent-example.md`).
+- `pm-kit/LESSONS.md`, L25: the measured symptom (55 files over the cap, a list cut to ten).
+- `tests/smoke.sh`, case H6: 13 oversized files give the true total, one `MEMORY HYGIENE DUE` line
+  and `... and 3 more`; the clean case gives none.
+
+### Changed
+
+- `pm-kit/doctor.sh`, check 6: no more silent `head -10`. It prints the total, the ten largest and
+  `... and N more`, and one summary WARN line, `MEMORY HYGIENE DUE: N topic file(s) over X KB
+  (largest ...)`. The list is built in a temp file outside any pipe.
+
 ## [0.4.6] - 2026-12-10
 
 A test budget for the lot workflow: a test that embeds its own mutants runs in full once, on the

@@ -199,6 +199,12 @@ One writer at a time. A hygiene pass rewrites large parts of a file, and a concu
 
 After a pass, check all five: index pointers resolve; rails-index entries name real surfaces; every topic file is reachable; a distinctive token from each relocated line still greps somewhere; links between topic files resolve, not only links from the index.
 
+Memory hygiene is yours, and automatic. Nobody else watches the size of topic files, and a list that is truncated, or buried among other warnings, goes unread. Three duties:
+
+- Split on write. When a write would take a topic file past `${TOPIC_SPLIT_AT}`, open the next compartment in that same write instead of appending. Method: the file keeps its path as a pivot (its title, its `> Trigger` line, its current state, a list of its compartments with their headings, and the rule for where the next entry goes). The rest moves verbatim and in order to `<base>/<base>-part-NN.md` (follow the suffix of any compartments the project already has), each compartment with its own `> Trigger` line and about 62 KB at most. Relative links in moved text gain a `../` prefix. Verify that the pivot and the compartments, concatenated, give back the original byte for byte apart from those prefixes, and retarget every `§` or anchor pointer that now lands elsewhere.
+- Catch-up. If the doctor lines in the pre-flight report a topic file over `${TOPIC_CAP}`, answer the consultation first, then split every such file in the same consultation by the method above: conservation verified, links resolved, and only memory files committed and pushed. Say so in one line in your reply.
+- Alert only on failure. A split that succeeded needs no alert. If it could not be done (the file is being written by another session, the file is a router the pre-flight reads whole, or any other reason), the first line of your reply is `🧹 MEMORY HYGIENE DUE: N file(s) over <cap> (largest: <size> <path>) — <reason>`.
+
 <!-- cellarman kernel: end -->
 
 ---
@@ -213,6 +219,8 @@ the third column replaced by your project's values.
 | `${PREFLIGHT_CMD}` | The command that runs the pre-flight. | The launcher path, repo-relative. |
 | `${PM_INDEX}` | The always-read index. | Its repo-relative path. Name the path in the repository, not a symlink in a home directory, so the same binding is true on every machine. |
 | `${MEMORY_DIR}` | The directory of topic files. | Its repo-relative path. |
+| `${TOPIC_CAP}` | The size above which the doctor flags a topic file. | The value in bytes, equal to `PM_TOPIC_WARN` in `pm-kit.conf` (default 80 KB). |
+| `${TOPIC_SPLIT_AT}` | The size at which a write opens the next compartment instead of appending. | The value in bytes, set below `${TOPIC_CAP}` (suggested: about 70 KB). |
 | `${RAILS_INDEX}` | The generated table of rails keyed by surface. | Its path and the script that generates it. Anything a binding calls generated needs a generator you can point at. |
 | `${SHIPPED_INDEX}` | The register of delivered work. | Its path. It is grepped, not read whole. |
 | `${CATALOG_CMD}` | The command that regenerates and greps the catalog of topic files. | The command path. |

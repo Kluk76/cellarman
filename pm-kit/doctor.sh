@@ -200,15 +200,28 @@ if [ -d "$PM_MEMORY_DIR" ] && _need "topic-file size check (6)" find wc awk sort
         if [ "$_FRC" -ne 0 ]; then
             warn "topic-file size check (6) UNMEASURED — find failed (exit $_FRC), no size was measured"
         else
-            BIG=$(while IFS= read -r f; do printf '%s\t%s\n' "$(wc -c < "$f" | tr -d ' ')" "${f#"$PM_MEMORY_DIR"/}"; done < "$_FT" \
-                  | awk -F'\t' -v max="$TOPIC_WARN" '$1 > max' \
-                  | sort -rn | head -10 \
-                  | awk -F'\t' '{ printf "    %4d KB  %s\n", $1/1024, $2 }')
-            if [ -n "$BIG" ]; then
-                warn "topic file(s) over $((TOPIC_WARN/1024)) KB — split into a directory + pointer index (largest first):"
-                printf '%s\n' "$BIG"
+            # Every file over the cap, not just ten: the old `head -10` hid the
+            # real count (55 files over the cap showed as a list of ten among
+            # ~150 other warnings, and nothing said there were more). The full
+            # list goes to a temp file OUTSIDE any pipe; the count, the ten
+            # largest and the "and N more" line are all read from it.
+            _BT="$(mktemp "${TMPDIR:-/tmp}/pm-doctor-big.XXXXXX")" || _BT=""
+            if [ -z "$_BT" ]; then
+                warn "topic-file size check (6) UNMEASURED — cannot create a temp file"
             else
-                ok "no topic file over $((TOPIC_WARN/1024)) KB"
+                while IFS= read -r f; do printf '%s\t%s\n' "$(wc -c < "$f" | tr -d ' ')" "${f#"$PM_MEMORY_DIR"/}"; done < "$_FT" \
+                    | awk -F'\t' -v max="$TOPIC_WARN" '$1 > max' | sort -rn > "$_BT"
+                BIG_N=$(wc -l < "$_BT" | tr -d ' ')
+                if [ "${BIG_N:-0}" -gt 0 ]; then
+                    BIG_TOP=$(awk -F'\t' 'NR==1 { printf "%d KB %s", $1/1024, $2 }' "$_BT")
+                    warn "MEMORY HYGIENE DUE: ${BIG_N} topic file(s) over $((TOPIC_WARN/1024)) KB (largest ${BIG_TOP}) — split each into a pivot + compartments"
+                    printf '    %s file(s) in all, largest first (ten shown):\n' "$BIG_N"
+                    head -10 "$_BT" | awk -F'\t' '{ printf "    %4d KB  %s\n", $1/1024, $2 }'
+                    [ "$BIG_N" -gt 10 ] && printf '    … and %d more\n' "$((BIG_N-10))"
+                else
+                    ok "no topic file over $((TOPIC_WARN/1024)) KB"
+                fi
+                rm -f "$_BT"
             fi
         fi
         rm -f "$_FT"

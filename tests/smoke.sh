@@ -258,6 +258,19 @@ run env PATH="$SB/nofind" "$(command -v bash)" "$KITREL/doctor.sh"
 { has "check (6) UNMEASURED — required tool 'find'" && lacks 'no topic file over'; }; check B1 "a missing find is UNMEASURED, never 'ok — no topic file over' (rc=$RC)" $?
 rm -rf "$MEMDIR/big-topic.md" "$MEMDIR/index-relocated-detail"
 
+# H6 — check 6 counts every oversized topic file (12 > the ten it lists) and says so in one line
+mk_proj h6 remote
+mkdir -p "$MEMDIR"
+printf '# t\n' > "$MEMDIR/journal.md"
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do head -c 92160 /dev/zero | tr '\0' 'x' > "$MEMDIR/big-$i.md"; done
+head -c 102400 /dev/zero | tr '\0' 'x' > "$MEMDIR/big-biggest.md"
+run bash "$KITREL/doctor.sh"
+{ has 'WARN — MEMORY HYGIENE DUE: 13 topic file(s) over 80 KB (largest 100 KB big-biggest.md)'; }; check H6 "check 6 emits one MEMORY HYGIENE DUE line with the true total and the largest (rc=$RC)" $?
+{ has '… and 3 more' && has '13 file(s) in all'; }; check H6 "check 6 lists ten and says '… and 3 more' instead of truncating silently" $?
+rm -f "$MEMDIR"/big-*.md "$MEMDIR/journal.md"
+run bash "$KITREL/doctor.sh"
+{ has 'ok   — no topic file over' && lacks 'MEMORY HYGIENE DUE'; }; check H6 "RED control: with no oversized file there is no MEMORY HYGIENE DUE line" $?
+
 # D4.9 a find that is PRESENT but FAILS: checks 6 and 7 say UNMEASURED, never ok
 mk_proj d49 remote
 mkdir -p "$SB/failfind" "$MEMDIR/index-relocated-detail"
