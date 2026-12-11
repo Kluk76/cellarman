@@ -54,6 +54,12 @@
 #              session is dead: session transcript AND agent transcripts still for more than PF_LOT_SESSION_DEAD_MIN
 #              min, no attached process alive. The report states the worktree. Nothing is written into the
 #              harness state. --watch-all hands it to PF_LOT_DONE_CMD once, like a finished run (automatic sweep).
+#   RESUMED    (information) a run whose workflows/<runId>.json says finished but whose journal.jsonl is newer
+#              than that json: the harness writes the json only at the END, so a resume (resumeFromRunId, same
+#              runId) keeps the first attempt's terminal state during the whole resume. Such a run is ACTIVE
+#              (alerts, --wait, TOO MANY), and can be ABANDONED like a run without json. --wait, if it sees the
+#              run finished on its first measure, measures once more after --every before concluding (resume
+#              launched, nothing written yet).
 #   FULLSUITE does not judge a `-c` shell wrapper nor a launch wrapper (timeout/env/nice/... or a .sh script):
 #   only the real test process is judged. A test ABSENT from origin/main (new, created by the lot) is not
 #   judged either: its mutants are the lot's own.
@@ -412,6 +418,13 @@ for sdir in sorted(glob.glob(os.path.join(proj, "*"))):
             except (OSError, ValueError):
                 status = None
             finished = status not in ("running", "in_progress")
+        # resume (same runId): the first attempt's json stays until the resume ends; a JOURNAL newer than it says the
+        # run is alive (2 s tolerance: the harness writes the json right after the journal's last line). The journal
+        # only: an agent transcript is sometimes flushed 3-4 s AFTER the json (measured: 3 finished runs out of 482).
+        resumed = False
+        if finished and (mt(os.path.join(rdir, "journal.jsonl")) or 0) > (mt(rj) or 0) + 2:
+            finished = False
+            resumed = True
         agents = {}
         try:
             for ln in open(os.path.join(rdir, "journal.jsonl")):
@@ -455,7 +468,7 @@ for sdir in sorted(glob.glob(os.path.join(proj, "*"))):
         hbpids.discard(-1)
         runs.append({"id": rid, "sess": sess, "sdir": sdir, "rdir": rdir, "rj": rj, "finished": finished,
                      "status": status, "agents": agents, "wts": wts, "sel": sel, "hbs": rh, "hbpids": hbpids,
-                     "abandoned": False})
+                     "abandoned": False, "resumed": resumed})
 
 if only_run and not any(r["sel"] for r in runs):
     sys.stderr.write("lot-watch: NOT MEASURED - run '%s' not found under %s\n" % (only_run, proj))
@@ -464,7 +477,7 @@ if only_run and not any(r["sel"] for r in runs):
 # ---- attachment, abandonment ----
 for r in runs:
     r["rp"] = [] if r["finished"] else run_procs(procs, r)
-    if r["finished"] or os.path.isfile(r["rj"]):
+    if r["finished"] or (os.path.isfile(r["rj"]) and not r["resumed"]):
         continue
     sm = mt(os.path.join(r["sdir"] + ".jsonl"))
     if sm is None or now - sm <= dead_s:
@@ -572,6 +585,9 @@ else:
     print("lot-watch: %d active run(s)" % len(active_sel))
     for l in lines:
         print(l)
+for r in active_sel:
+    if r["resumed"]:
+        print("lot-watch: RESUMED (information) run %s: the first attempt's end file is older than the run's journal => watched as active." % r["id"])
 for r in abandoned:
     print("lot-watch: ABANDONED (information, no alert) run %s session %s: no end file, session still for more than %d min, no attached process; %s."
           % (r["id"], r["sess"][:8], dead_s // 60, wt_state(r["wts"])))
@@ -727,7 +743,7 @@ if [ "$MODE" != selftest ]; then
       if [ "$rc" -ne 0 ]; then cat "$TMP/err" >&2; echo "lot-watch: NOT MEASURED"; exit 3; fi
       printf 'lot-watch: %s\n' "$(cat "$TMP/stat")"; _deadman; exit 0 ;;
     wait)
-      : > "$TMP/seen"; : > "$TMP/tracked"; ALERTED=0; _tab="$(printf '\t')"
+      : > "$TMP/seen"; : > "$TMP/tracked"; ALERTED=0; _tab="$(printf '\t')"; FIRSTPASS=1
       [ -n "$RUN" ] && printf '%s\n' "$RUN" >> "$TMP/tracked"
       _deadman
       # same memory as --watch-all (alert key, not text): an alert the timer already sent does not go out twice
@@ -744,6 +760,11 @@ if [ "$MODE" != selftest ]; then
           grep -qxF -- "$_k" "$_sent" 2>/dev/null && continue
           if _alert_hook "$_txt"; then printf '%s\n' "$_k" >> "$_sent" 2>/dev/null || true; fi
         done < "$TMP/alerts"
+        # run already finished on the first measure: maybe a resume that has written nothing yet => measure once more
+        if [ "$FIRSTPASS" = 1 ] && grep -q '^runs=0 ' "$TMP/stat"; then
+          FIRSTPASS=0; sleep "$EVERY"; continue
+        fi
+        FIRSTPASS=0
         if grep -q '^runs=0 ' "$TMP/stat"; then
           sort -u "$TMP/tracked" > "$TMP/tracked.u"
           while IFS= read -r _id; do [ -n "$_id" ] && _done_hook "$_id"; done < "$TMP/tracked.u"
@@ -954,6 +975,33 @@ printf '{"runId":"wf_W2","status":"completed"}' > "$S/workflows/wf_W2.json"
 _i=0; while kill -0 "$_wp" 2>/dev/null && [ "$_i" -lt 15 ]; do sleep 1; _i=$((_i + 1)); done
 wait "$_wp"; _rc=$?
 _chk "--wait: rc 0 at the end of the run (no alert)" 0 "$_rc"
+
+# RESUMED run (same runId): the first attempt's end json stays until the resume ends
+_mkrun wf_RP1 Build build:lot - 5 5 fini; _touch "$S/workflows/wf_RP1.json" 10
+_chk "resume: json older than the journal => active run" 1 "$(bash "$SELF" --run wf_RP1 > "$TD/rp1" 2>&1; _has "$TD/rp1" '1 active run(s)')"
+_chk "resume: RESUMED line" 1 "$(_has "$TD/rp1" 'RESUMED.*wf_RP1')"
+_chk "resume still for 30 min: SILENT fires (the run is no longer ignored)" 4 "$(_mkrun wf_RP2 Fix fix:lot - 31 30 fini; _touch "$S/workflows/wf_RP2.json" 60; bash "$SELF" --run wf_RP2 > "$TD/rp2" 2>&1; echo $?)"
+_mkrun wf_RP5 Build build:lot - 3 3 fini; _touch "$S/subagents/workflows/wf_RP5/journal.jsonl" 2; _touch "$S/workflows/wf_RP5.json" 2; _touch "$S/subagents/workflows/wf_RP5/agent-awf_RP5.jsonl" 0
+_chk "agent transcript written after the json, journal not: finished run (not RESUMED)" 1 "$(bash "$SELF" --run wf_RP5 > "$TD/rp5" 2>&1; _has "$TD/rp5" 'no active run')"
+_mkrun wf_RP3 Build build:lot - 5 5 fini; _touch "$S/workflows/wf_RP3.json" 10
+bash "$SELF" --run wf_RP3 --wait --every 1 > "$TD/rp3" 2>&1 & _wp=$!; PIDS="$PIDS $_wp"
+sleep 3
+_chk "--wait on a resume: runs while the resume lives" 1 "$(kill -0 "$_wp" 2>/dev/null && echo 1 || echo 0)"
+printf '{"runId":"wf_RP3","status":"completed"}' > "$S/workflows/wf_RP3.json"
+_i=0; while kill -0 "$_wp" 2>/dev/null && [ "$_i" -lt 15 ]; do sleep 1; _i=$((_i + 1)); done
+wait "$_wp"; _rc=$?
+_chk "--wait on a resume: rc 0 once the resume's json is written" 0 "$_rc"
+# race: --wait launched right after the resume, before its first write (measured: exit 3 s after the relaunch)
+# first measure ~1.5 s (1 s CPU sample) then 3 s wait; the resume writes at 2.5 s, AFTER the first measure; check at 3.5 s
+_mkrun wf_RP4 Build build:lot - 3 3 fini; _touch "$S/subagents/workflows/wf_RP4/journal.jsonl" 3; _touch "$S/workflows/wf_RP4.json" 1
+bash "$SELF" --run wf_RP4 --wait --every 3 > "$TD/rp4" 2>&1 & _wp=$!; PIDS="$PIDS $_wp"
+sleep 2.5; _touch "$S/subagents/workflows/wf_RP4/journal.jsonl" 0
+sleep 1
+_chk "--wait launched before the resume's first write: does not conclude on the first measure" 1 "$(kill -0 "$_wp" 2>/dev/null && echo 1 || echo 0)"
+printf '{"runId":"wf_RP4","status":"completed"}' > "$S/workflows/wf_RP4.json"
+_i=0; while kill -0 "$_wp" 2>/dev/null && [ "$_i" -lt 15 ]; do sleep 1; _i=$((_i + 1)); done
+wait "$_wp"; _rc=$?
+_chk "--wait race: rc 0 at the end of the resume" 0 "$_rc"
 
 # false FULLSUITE alerts
 mk_wt wf_N1-1; mk_wt wf_N2-1
