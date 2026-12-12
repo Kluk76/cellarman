@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.3] - 2026-12-12
+
+Having a parallel launcher for embedded mutants is not enough: say it in every prompt, and refuse
+the serial loop at commit time. `PROTOCOL.md` and the kernel did not change. To adopt: if you use
+the example workflow, copy the new `skeleton/workflow-lot.example.js`; consider the gate described
+in `pm-kit/LESSONS.md` L27.
+
+### Changed
+
+- `pm-kit/LESSONS.md` L27: a gate must refuse a test that plays its embedded mutants one by one.
+- `skeleton/workflow-lot.example.js`: the test budget injected in the build, verify, fix and
+  re-check prompts now requires the shared parallel launcher.
+
 ## [0.5.2] - 2026-12-11
 
 `lot-watch.sh` now watches a resumed run. `PROTOCOL.md` did not change. To adopt: copy the new

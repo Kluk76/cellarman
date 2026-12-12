@@ -479,6 +479,14 @@ What held up:
   mode or a filter unless a switch (`BENCH_FULL_SUITE=1`) is set, exit code 2 in
   about a second. Only the mutation verifier and the re-check set it. L24's "never
   in the builder" stops being a sentence in a prompt and becomes a refusal.
+- **A gate refuses the serial loop.** Having a parallel launcher is not enough: on
+  the origin project a new test written the day after it landed passed the opt-in
+  gate and still played its 31 mutants one by one, more than 25 minutes. A
+  pre-commit check now refuses a test that embeds mutants without calling the
+  shared launcher (a call quoted in a comment does not count); existing serial
+  tests sit in a baseline that can only shrink, and an exception needs a written
+  reason. Give the launcher one function that owns the whole parent loop: the
+  serial loop spread because it was copied from test to test.
 - **A wrapper for every test**: hard timeout, exit code read for you, a heartbeat
   file (what `lot-watch.sh` reads as `PF_LOT_HB_DIR`), and a result cache keyed by
   the tree hash plus the command, so "never twice on an unchanged tree" is

@@ -96,7 +96,8 @@ function budgetFor(runId) {
 - FULL SUITE = only at the step charged with it (stated below), ONCE, on the final code of that step, through start then wait (never two heavy suites in parallel). The "never twice on an unchanged tree" rule is MECHANICAL: the wrapper cache (key = git write-tree + command) returns the result already measured; do NOT add a no-cache switch "to be sure".
 - Neighbour tests (outside the lot): fast mode once; full only if their mutants target a file of the lot.
 - A test without embedded mutants is fast: run it normally.
-- A test that embeds mutants and is launched without child mode or filter, and without BENCH_FULL_SUITE=1, refuses in about a second (rc 2): that is intended, switch to fast mode. BENCH_FULL_SUITE=1 is for the mutation verifier and the re-check ONLY.`
+- A test that embeds mutants and is launched without child mode or filter, and without BENCH_FULL_SUITE=1, refuses in about a second (rc 2): that is intended, switch to fast mode. BENCH_FULL_SUITE=1 is for the mutation verifier and the re-check ONLY.
+- Embedded mutants are launched through the project's shared parallel launcher, never by a hand-written loop that runs them one by one.`
 }
 const BUDGET = budgetFor(null)
 const FILES = Array.isArray(args.files) && args.files.length ? args.files.join(' ') : '(see the plan)'
