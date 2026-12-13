@@ -1211,7 +1211,7 @@ printf '{"type":"started","key":"k","agentId":"awf_K3b","label":"verify:mutation
 printf '{"description":"x"}' > "$S/subagents/workflows/wf_K3/agent-awf_K3b.meta.json"; : > "$S/subagents/workflows/wf_K3/agent-awf_K3b.jsonl"
 _touch "$S/subagents/workflows/wf_K3/agent-awf_K3b.meta.json" 10
 _chk "same key but the old agent still writes (two parallel agents): still judged" "4 1" "$(_d1 --run wf_K3) $(grep -c 'ALERT LONG' "$TD/d1.out")"
-_mkrun wf_K4 Build build:lot - 5 5 done
+_mkrun wf_K4 Build build:lot - 5 5 'done'
 _sl() { PF_LOT_MAX_ACTIVE="$1" _d1 --slots; }
 _chk "--slots: 3 active of 4, one free, rc 0" "0 slots used=3 max=4 free=1 runs=wf_K1,wf_K2,wf_K3" "$(_sl 4) $(cat "$TD/d1.out")"
 _chk "--slots: full, rc 4" "4 1" "$(_sl 3) $(grep -c 'used=3 max=3 free=0' "$TD/d1.out")"
