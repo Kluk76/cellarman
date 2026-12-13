@@ -526,3 +526,23 @@ judged in its place, and a bare test next to a wrapper still fires. Skip a test 
 does not exist at `origin/main` (new in the lot: its mutants are the lot's own).
 Prove each case by polarity: the `--self-test` has one fixture per skipped shape and
 one that must still fire.
+
+## L30. An orphan sweep must spare a worker detached on purpose
+
+A job launcher that detaches itself (`setsid`, `nohup`) is adopted by init, so the
+process table shows it exactly as it shows a leaked process: parent 1, old. A sweep that
+kills "orphans older than N" then kills a test suite that is alive and bounded. It
+happened on the origin project: a full suite of 43 minutes was killed in the middle.
+
+Age and parentage cannot tell the two apart; the process itself can. Let a detached
+worker state its own bound (`--timeout <s>` on its command line) and spare it, with its
+descendants, until that bound plus a short grace; no readable bound means no protection,
+so a spare rule never protects a process for ever. Let a service with an idle watcher
+(one that stops it when nobody uses it) be spared only while the watcher is alive. Test
+both sides by polarity: a bounded job lives, the same job past its bound dies, the
+service dies once its watcher is gone.
+
+The same family: a figure that was not measured is written "not measured", never `0`
+(a duration, a slot count or a pass count of 0 reads as a fact), and a stuck-agent alert
+re-reads the journal after its second sample, since a result that arrives during the
+sample proves the agent was not stuck.

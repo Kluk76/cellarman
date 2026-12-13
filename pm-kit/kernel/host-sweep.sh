@@ -20,6 +20,13 @@
 # PROFILE KEYS (all optional; an absent key turns the check off or takes the documented default)
 #   PF_HOST_PROC_PATTERNS   ERE matched against the full command line. Empty = nothing to match.
 #   PF_HOST_PROC_MAX_AGE_H  hours (default 2)
+#   PF_HOST_PROC_SPARE_RE   ERE. A matching process that bounds ITSELF with `--timeout <s>` (the last one before ` -- `) is
+#                           spared, with all its descendants, while its age <= that timeout + PF_HOST_PROC_SPARE_GRACE_S (120).
+#                           Needed because a detached job launcher is adopted by init exactly like an orphan (a live 43 min
+#                           test suite was killed that way). No readable `--timeout` = not spared: a spare rule never
+#                           protects a process for ever.
+#   PF_HOST_PROC_GUARDED_RE + PF_HOST_PROC_GUARD_RE   a process matching the first is spared while a process matching the
+#                           second (its idle watcher, which stops it by itself) is alive. Watcher dead = orphan again.
 #
 # EXIT  0 done / clean · 1 self-test failed · 3 nothing measured (no pattern, `ps` unusable, self-test
 #       could not build its fixture). macOS: not tested; `ps -o etime` is parsed, `etimes` is not used.
@@ -69,7 +76,7 @@ if [ "$SELFTEST" = 1 ]; then
   sleep 3
   ORPHAN=$(ps -axo pid=,args= 2>/dev/null | awk -v t="${TAG}-orphan" 'index($0, t) { print $1; exit }')
   case "$ORPHAN" in ''|*[!0-9]*) echo "  host-sweep --self-test: orphan fixture did not start — NOT MEASURED"; exit 3 ;; esac
-  export PF_HOST_PROC_PATTERNS="$TAG"
+  export PF_HOST_PROC_PATTERNS="$TAG"; unset PF_HOST_PROC_SPARE_RE PF_HOST_PROC_GUARDED_RE PF_HOST_PROC_GUARD_RE
   bash "$SELF" --max-age-s 1 > "$TD/dry.out" 2>&1; _rc=$?
   _chk "dry-run rc" 0 "$_rc"
   _chk "dry-run lists the orphan" 1 "$(grep -c "$ORPHAN.*orphan" "$TD/dry.out")"
@@ -80,6 +87,26 @@ if [ "$SELFTEST" = 1 ]; then
   _chk "apply rc" 0 "$_rc"
   sleep 1
   _chk "apply kills the old orphan, spares the non-orphan" "dead alive" "$(_alive "$ORPHAN") $(_alive "$CHILD")"
+  # spare rule: a detached launcher within its own --timeout lives, one past it or without a bound dies
+  _orph() { ( setsid bash -c "exec -a '$1' sleep 300" >/dev/null 2>&1 & ); }
+  _pid() { ps -axo pid=,args= 2>/dev/null | awk -v t="$1" '$2 !~ /awk$/ && index($0, t) { print $1; exit }'; }
+  if command -v setsid >/dev/null 2>&1; then
+    _orph "${TAG}-jobA --timeout 5 --timeout 600 -- x"; _orph "${TAG}-jobB -- x --timeout 600"; _orph "${TAG}-jobC --timeout=600"
+    sleep 3; _a=$(_pid "${TAG}-jobA"); _b=$(_pid "${TAG}-jobB"); _c=$(_pid "${TAG}-jobC")
+    PF_HOST_PROC_SPARE_RE="${TAG}-job" bash "$SELF" --max-age-s 1 > "$TD/sp0.out" 2>&1
+    _chk "spare: dry-run names it" "spared" "$(awk -v p="$_a" '$1 == p { print $5 }' "$TD/sp0.out")"
+    PF_HOST_PROC_SPARE_RE="${TAG}-job" bash "$SELF" --apply --max-age-s 1 > "$TD/sp.out" 2>&1
+    _chk "spare: bounded job lives (last --timeout wins), bound only after -- dies, --timeout=N lives" "alive dead alive" "$(_alive "$_a") $(_alive "$_b") $(_alive "$_c")"
+    _orph "${TAG}-jobD --timeout 1 -- x"; sleep 3; _d=$(_pid "${TAG}-jobD")
+    PF_HOST_PROC_SPARE_GRACE_S=0 PF_HOST_PROC_SPARE_RE="${TAG}-job" bash "$SELF" --apply --max-age-s 1 > "$TD/sp3.out" 2>&1
+    _chk "spare: past its own --timeout it dies, the others live" "dead alive" "$(_alive "$_d") $(_alive "$_a")"
+    _orph "${TAG}-base"; _orph "x${TAG}-guard"; sleep 2; _a2=$(_pid "${TAG}-base"); _g=$(_pid "${TAG}-guard")
+    _gs() { PF_HOST_PROC_PATTERNS="${TAG}-base" PF_HOST_PROC_GUARDED_RE="${TAG}-base" PF_HOST_PROC_GUARD_RE="${TAG}-guard" bash "$SELF" --apply --max-age-s 1 > "$TD/g.out" 2>&1; }
+    _gs; _chk "guard: base spared while its watcher lives" "alive alive" "$(_alive "$_a2") $(_alive "$_g")"
+    kill -KILL "$_g"; sleep 0.5; _gs; _chk "guard: watcher dead, base killed" "dead" "$(_alive "$_a2")"
+    bash "$SELF" --apply --max-age-s 1 > "$TD/sp2.out" 2>&1
+    _chk "spare: without the key the same job is killed" "dead dead" "$(_alive "$_a") $(_alive "$_c")"
+  fi
   _chk "summary counts the survivor" "count=1" "$(bash "$SELF" --summary --max-age-s 1 | tr ' ' '\n' | grep '^count=')"
   kill "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
   _tcleanup; sleep 0.5
@@ -100,6 +127,7 @@ if [ -z "$MAX_AGE_S" ]; then
 fi
 case "$MAX_AGE_S" in ''|*[!0-9]*) echo "host-sweep: bad age limit '$MAX_AGE_S'" >&2; exit 3 ;; esac
 
+GRACE="${PF_HOST_PROC_SPARE_GRACE_S:-120}"; case "$GRACE" in ''|*[!0-9]*) GRACE=120 ;; esac
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/host-sweep.XXXXXX")" || { echo "host-sweep: no temp dir — NOT MEASURED" >&2; exit 3; }
 trap 'rm -rf "$TMP" 2>/dev/null' EXIT INT TERM
 
@@ -108,7 +136,7 @@ trap 'rm -rf "$TMP" 2>/dev/null' EXIT INT TERM
 # a systemd user session the adopter is not PID 1). Excluded: this script, its ancestors and its own children (the `ps` below), so a pattern can never match itself.
 ps -axo pid=,ppid=,etime=,rss=,args= > "$TMP/ps.txt" 2>/dev/null
 if [ ! -s "$TMP/ps.txt" ]; then echo "host-sweep: \`ps\` gave nothing usable — NOT MEASURED" >&2; exit 3; fi
-HS_PAT="$PATTERNS" awk -v me="$$" '
+HS_PAT="$PATTERNS" HS_SPARE="${PF_HOST_PROC_SPARE_RE:-}" HS_GRACE="$GRACE" HS_GUARDED="${PF_HOST_PROC_GUARDED_RE:-}" HS_GUARD="${PF_HOST_PROC_GUARD_RE:-}" awk -v me="$$" '
   function secs(e,   d, p, n, s) {
     d = 0
     if (index(e, "-")) { split(e, p, "-"); d = p[1] + 0; e = p[2] }
@@ -122,12 +150,22 @@ HS_PAT="$PATTERNS" awk -v me="$$" '
     a = $0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ +[0-9]+ */, "", a); args[pid] = a; order[++n] = pid }
   END {
     for (p = me; p > 1 && !(p in skip); p = ppid[p]) skip[p] = 1
-    pat = ENVIRON["HS_PAT"]
+    pat = ENVIRON["HS_PAT"]; sre = ENVIRON["HS_SPARE"]
+    if (sre != "") for (i = 1; i <= n; i++) { p = order[i]
+      if (args[p] !~ sre) continue
+      h = args[p]; if ((c = index(h, " -- ")) > 0) h = substr(h, 1, c)
+      lim = ""; while (match(h, /--timeout[ =][0-9]+/)) { lim = substr(h, RSTART + 10, RLENGTH - 10); h = substr(h, RSTART + RLENGTH) }
+      if (lim != "" && secs(et[p]) <= lim + ENVIRON["HS_GRACE"]) root[p] = 1 }
+    gd = ENVIRON["HS_GUARDED"]; gr = ENVIRON["HS_GUARD"]; guard = 0
+    if (gd != "" && gr != "") {
+      for (i = 1; i <= n; i++) if (!(order[i] in skip) && args[order[i]] ~ gr) guard = 1
+      if (guard) for (i = 1; i <= n; i++) if (args[order[i]] ~ gd) root[order[i]] = 1 }
     for (i = 1; i <= n; i++) { p = order[i]
       if (p in skip || ppid[p] == me) continue
       if (args[p] !~ pat) continue
       q = ppid[p]; split(args[q], w, " "); b = w[1]; sub(/.*\//, "", b)
       orph = (q == 1 || b == "init" || b == "systemd" || b == "launchd") ? 1 : 0
+      for (a = p; orph && a > 1 && (a in ppid) && !((a, p) in seen); a = ppid[a]) { seen[a, p] = 1; if (a in root) orph = 2 }
       printf "%s\t%s\t%d\t%s\t%s\t%d\n", p, q, secs(et[p]), rss[p], args[p], orph } }' "$TMP/ps.txt" > "$TMP/match.tsv"
 
 if [ "$SUMMARY" = 1 ]; then
@@ -143,8 +181,8 @@ echo "host-sweep: $N process(es) match /$PATTERNS/ — age limit $( [ $((MAX_AGE
 if [ "$N" -gt 0 ]; then
   printf '  %-7s %-7s %9s %8s  %-8s %s\n' PID PPID AGE_S RSS_MB ORPHAN COMMAND
   awk -F'\t' -v lim="$MAX_AGE_S" '{ c = substr($5, 1, 90)
-    printf "  %-7s %-7s %9d %8.1f  %-8s %s\n", $1, $2, $3, $4 / 1024, ($6 == 1 ? ($3 > lim ? "orphan*" : "orphan") : "no"), c }' "$TMP/match.tsv"
-  echo "  (orphan* = orphan older than the limit: the only ones --apply kills)"
+    printf "  %-7s %-7s %9d %8.1f  %-8s %s\n", $1, $2, $3, $4 / 1024, ($6 == 1 ? ($3 > lim ? "orphan*" : "orphan") : ($6 == 2 ? "spared" : "no")), c }' "$TMP/match.tsv"
+  echo "  (orphan* = orphan older than the limit: the only ones --apply kills; spared = live job bounded by its own --timeout, or watched by its idle guard)"
 fi
 
 if [ "$APPLY" != 1 ]; then

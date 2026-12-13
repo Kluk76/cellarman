@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.4] - 2026-12-13
+
+The orphan sweep no longer kills a live, detached job, and `lot-watch.sh` raises fewer false alarms and
+can report free slots and a run summary. `PROTOCOL.md` did not change. To adopt: copy the new
+`pm-kit/kernel/host-sweep.sh` and `pm-kit/kernel/lot-watch.sh`; the new profile keys are optional;
+see `pm-kit/LESSONS.md` L30.
+
+### Added
+
+- `pm-kit/kernel/host-sweep.sh`: `PF_HOST_PROC_SPARE_RE` (a matching process that bounds itself with
+  `--timeout <s>` is spared, with its descendants, until that timeout plus
+  `PF_HOST_PROC_SPARE_GRACE_S`, default 120 s) and `PF_HOST_PROC_GUARDED_RE` / `PF_HOST_PROC_GUARD_RE`
+  (spared while its idle watcher lives). Spared rows show as `spared` in the listing.
+- `pm-kit/kernel/lot-watch.sh`: `--slots` (instant count of active runs against `PF_LOT_MAX_ACTIVE`;
+  exit 0 a slot is free, 4 full, 3 not measured) and `--run <id> --bilan` (per-agent durations, then
+  `PF_LOT_BILAN_CMD <runId>`; also printed for every tracked run at the end of `--wait`).
+- `profiles/example.conf`: the new keys above, and `PF_LOT_BILAN_CMD`.
+
+### Fixed
+
+- `pm-kit/kernel/host-sweep.sh`: a detached job launcher is adopted by init, so the sweep took it for
+  an orphan and killed a test suite that was still running 43 minutes in.
+- `pm-kit/kernel/lot-watch.sh`: after a cut the harness relaunches the same call (same `key`) under
+  a new agent id and never writes a result for the old one, which then fired SILENT and LONG until
+  the end of the run; the replaced agent no longer counts (an old agent that still writes after the
+  new one started is still judged). STUCK is no longer raised for an agent that returned its result
+  during the CPU sample.
+- Self-tests: 6 new cases in `host-sweep.sh`, 13 in `lot-watch.sh`; removing a fix turns its case red.
+
 ## [0.5.3] - 2026-12-12
 
 Having a parallel launcher for embedded mutants is not enough: say it in every prompt, and refuse

@@ -36,6 +36,10 @@
 #        $PF_LOT_DONE_CMD <runId> once; writes the `last-pass` timestamp (dead-man switch). Exit 0 (3 if nothing measured).
 #        Memory in PF_LOT_STATE_DIR: alerts already sent (an alert that went away and came back is sent again), runs swept.
 #   lot-watch.sh --summary                  one machine-readable line (a pre-flight could read it; NOT wired)
+#   lot-watch.sh --slots                    lot slots, instant measure (no CPU snapshot): "slots used=N max=M free=K runs=...".
+#        Counts like TOO MANY (active, non-abandoned runs, all sessions). Exit 0 = at least one slot free · 4 = full · 3 = not measured.
+#   lot-watch.sh --run <runId> --bilan      per-agent durations of the run, then $PF_LOT_BILAN_CMD <runId> (test passes...).
+#        Also printed at the end of --wait, for every tracked run. Information only: it changes no exit code.
 #   lot-watch.sh --self-test                fake session tree + real `sleep` processes; polarity of every signal
 #
 # SIGNALS (thresholds = profile keys)
@@ -64,7 +68,11 @@
 #   only the real test process is judged. A test ABSENT from origin/main (new, created by the lot) is not
 #   judged either: its mutants are the lot's own.
 #
+#   A REPLACED agent no longer counts: after a cut the harness relaunches the same call (same `key` in the journal) under a
+#   new agentId and never writes a `result` for the old one; without this the old one fired SILENT then LONG until the end.
+#
 # PROFILE KEYS (all optional; default in parentheses)
+#   PF_LOT_BILAN_CMD ("")  command run with <runId> in the end-of-run summary, bounded by PF_LOT_ALERT_TIMEOUT_S; a failure is reported, no effect
 #   PF_LOT_IDLE_MIN (20)  PF_LOT_PHASE_MAX_MIN (45)  PF_LOT_NO_FULLSUITE_PHASES ("Build Fix")
 #   PF_LOT_EVERY_S (60: --wait step)  PF_LOT_CPU_SAMPLE_S (60: gap between the two CPU snapshots)
 #   PF_LOT_HB_STALE_S (90: stale heartbeat)  PF_LOT_HB_DIR (empty = heartbeats ignored)
@@ -105,6 +113,8 @@ while [ $# -gt 0 ]; do
     --exit-on-alert) EXITONALERT=1; shift ;;
     --watch-all) MODE=watchall; shift ;;
     --summary) MODE=summary; shift ;;
+    --slots) MODE=slots; shift ;;
+    --bilan) MODE=bilan; shift ;;
     --self-test) MODE=selftest; shift ;;
     -h|--help) awk 'NR==1{next} /^#/{print;next} {exit}' "$0"; exit 0 ;;
     *) echo "lot-watch: unknown arg '$1'" >&2; exit 3 ;;
@@ -145,6 +155,7 @@ else
   fi
 fi
 EVERY="${EVERY:-${PF_LOT_EVERY_S:-60}}"
+if [ "$MODE" = bilan ] && [ -z "$RUN" ]; then echo "lot-watch: --bilan needs --run <runId>" >&2; exit 3; fi
 case "$EVERY" in ''|*[!0-9]*) echo "lot-watch: bad --every '$EVERY'" >&2; exit 3 ;; esac
 
 read -r -d '' PYSRC <<'PY'
@@ -426,6 +437,7 @@ for sdir in sorted(glob.glob(os.path.join(proj, "*"))):
             finished = False
             resumed = True
         agents = {}
+        bykey = {}
         try:
             for ln in open(os.path.join(rdir, "journal.jsonl")):
                 try:
@@ -439,6 +451,8 @@ for sdir in sorted(glob.glob(os.path.join(proj, "*"))):
                 if j.get("type") == "started":
                     a["label"] = j.get("label", "?")
                     a["phase"] = j.get("phase", "?")
+                    if j.get("key"):
+                        bykey.setdefault(j["key"], []).append(aid)
                 elif j.get("type") == "result":
                     a["done"] = True
         except OSError:
@@ -458,6 +472,12 @@ for sdir in sorted(glob.glob(os.path.join(proj, "*"))):
                         wts.append(wp.rstrip("/"))
             except (OSError, ValueError):
                 pass
+        # same call relaunched (same key): the previous agent, silent since BEFORE the next one started, is replaced
+        for ids in bykey.values():
+            for old, new in zip(ids, ids[1:]):
+                if old != new and not agents[old]["done"] and agents[old]["tact"] <= agents[new]["t0"]:
+                    agents[old]["done"] = True
+                    agents[old]["replaced"] = True
         if not wts:
             wts = [w.rstrip("/") for w in glob.glob(os.path.join(repo, ".claude", "worktrees", rid + "-*"))]
         rh = [h for h in hbs if h.get("run") == rid]
@@ -492,7 +512,38 @@ active_all = [r for r in runs if not r["finished"] and not r["abandoned"]]
 active_sel = [r for r in active_all if r["sel"]]
 abandoned = [r for r in runs if r["abandoned"] and r["sel"]]
 
+# ---- --slots: slots, no CPU snapshot ----
+if E.get("LW_SLOTS") == "1":
+    print("slots used=%d max=%d free=%d runs=%s" % (
+        len(active_all), max_active, max(0, max_active - len(active_all)), ",".join(r["id"] for r in active_all) or "-"))
+    sys.exit(0 if len(active_all) < max_active else 4)
+
+# ---- --bilan: per-agent durations ----
+if E.get("LW_BILAN") == "1":
+    for r in [x for x in runs if x["sel"]]:
+        ag = sorted(r["agents"].values(), key=lambda a: a["t0"])
+        if not ag:
+            print("lot-watch: SUMMARY run %s: no agent in the journal, duration not measured" % r["id"])
+            continue
+        print("lot-watch: SUMMARY run %s: %d min from the first agent to the last activity, %d agent(s)"
+              % (r["id"], mins(max(a["tact"] for a in ag) - ag[0]["t0"]), len(ag)))
+        for a in ag:
+            print("    %4d min  %s%s" % (mins(max(0, a["tact"] - a["t0"])), a["label"],
+                                          "  (replaced after a cut)" if a.get("replaced") else ("" if a["done"] else "  (no result)")))
+    sys.exit(0)
+
 # ---- STUCK: candidates, then two CPU snapshots ----
+def has_result(r, aid):
+    try:
+        for ln in open(os.path.join(r["rdir"], "journal.jsonl")):
+            if '"result"' in ln and aid in ln:
+                j = json.loads(ln)
+                if j.get("type") == "result" and j.get("agentId") == aid:
+                    return True
+    except (OSError, ValueError):
+        pass
+    return False
+
 cands = []
 for r in active_sel:
     for a in r["agents"].values():
@@ -511,7 +562,8 @@ if cands:
     for r, a in cands:
         rp2 = run_procs(procs2, r)
         delta = sum(max(0, pr["cpu"] - cpu1.get(pr["pid"], 0)) for pr in rp2)
-        if delta == 0 and mt(a["tpath"]) == tr1[a["id"]]:
+        # re-read AFTER the 2nd snapshot: an agent that returned its result during the sample is not stuck
+        if delta == 0 and mt(a["tpath"]) == tr1[a["id"]] and not has_result(r, a["id"]):
             blocked[(r["id"], a["id"])] = True
 
 # ---- report ----
@@ -694,6 +746,13 @@ _done_hook() {
   _run_hook "done" "$DONE_TIMEOUT_S" "$PF_LOT_DONE_CMD" "$1"
   printf '%s\n' "$1" >> "$STATE/done-swept" 2>/dev/null || echo "lot-watch: sweep memory unwritable ($STATE) - the hook may replay"
 }
+# _bilan <runId>: per-agent durations, then the project hook. Information only.
+_bilan() {
+  LW_RUN="$1" LW_BILAN=1 PYTHONIOENCODING=utf-8 python3 -c "$PYSRC" /dev/null /dev/null /dev/null /dev/null /dev/null 2>/dev/null \
+    || echo "lot-watch: SUMMARY run $1: not measured"
+  [ -n "${PF_LOT_BILAN_CMD:-}" ] && _run_hook bilan "$ALERT_TIMEOUT_S" "$PF_LOT_BILAN_CMD" "$1"
+  return 0
+}
 # _deadman: says whether the timer (--watch-all) is silent. Quiet with no alert hook AND no pass ever written.
 _deadman() {
   local lp="$STATE/last-pass" ts age
@@ -738,6 +797,10 @@ if [ "$MODE" != selftest ]; then
       _deadman
       [ -s "$TMP/keys" ] && exit 4
       exit 0 ;;
+    slots)
+      LW_RUN="" LW_SLOTS=1 PYTHONIOENCODING=utf-8 python3 -c "$PYSRC" /dev/null /dev/null /dev/null /dev/null /dev/null 2> "$TMP/err"; rc=$?
+      case "$rc" in 0|4) exit "$rc" ;; *) cat "$TMP/err" >&2; echo "slots not measured (rc $rc)" >&2; exit 3 ;; esac ;;
+    bilan) _bilan "$RUN"; exit 0 ;;
     summary)
       _measure; rc=$?
       if [ "$rc" -ne 0 ]; then cat "$TMP/err" >&2; echo "lot-watch: NOT MEASURED"; exit 3; fi
@@ -767,7 +830,7 @@ if [ "$MODE" != selftest ]; then
         FIRSTPASS=0
         if grep -q '^runs=0 ' "$TMP/stat"; then
           sort -u "$TMP/tracked" > "$TMP/tracked.u"
-          while IFS= read -r _id; do [ -n "$_id" ] && _done_hook "$_id"; done < "$TMP/tracked.u"
+          while IFS= read -r _id; do [ -n "$_id" ] && { _bilan "$_id"; _done_hook "$_id"; }; done < "$TMP/tracked.u"
           if [ "$ALERTED" = 1 ]; then echo "lot-watch: watched run(s) finished, alert(s) emitted during the watch."; exit 4; fi
           echo "lot-watch: watched run(s) finished, no alert."; exit 0
         fi
@@ -1130,6 +1193,41 @@ _chk "slow hook: the bound is stated" 1 "$(_has "$TD/hv6.out" 'bound of 2 s')"
 # empty hooks: nothing
 _mkrun wf_H7 Build build:lot - 5 5 fin
 _chk "empty hooks: nothing run, rc 0" "0 0" "$(LOT_WATCH_PROJECTS_DIR="$P7" PF_LOT_STATE_DIR="$TD/st11" bash "$SELF" --watch-all > "$TD/hv7.out" 2>&1; echo $?) $(grep -c 'wf_H7' "$HK/done.log")"
+S="$S_SAVE"
+
+# replaced agent, slots, run summary
+P9="$TD/p9"; S="$P9/sess9-fake"
+_mkrun wf_K1 Verify verify:mutation - 60 50
+printf '{"type":"started","key":"k","agentId":"awf_K1b","label":"verify:mutation","phase":"Verify"}\n' >> "$S/subagents/workflows/wf_K1/journal.jsonl"
+printf '{"description":"x"}' > "$S/subagents/workflows/wf_K1/agent-awf_K1b.meta.json"; : > "$S/subagents/workflows/wf_K1/agent-awf_K1b.jsonl"
+_touch "$S/subagents/workflows/wf_K1/agent-awf_K1b.meta.json" 10; _touch "$S/subagents/workflows/wf_K1/agent-awf_K1b.jsonl" 1
+_d1() { LOT_WATCH_PROJECTS_DIR="$P9" PF_LOT_STATE_DIR="$TD/st13" bash "$SELF" "$@" > "$TD/d1.out" 2>&1; echo $?; }
+_chk "replaced agent (same key): neither SILENT nor LONG" "0 0" "$(_d1 --run wf_K1) $(grep -c ALERT "$TD/d1.out")"
+_mkrun wf_K2 Verify verify:mutation - 60 50
+printf '{"type":"started","key":"OTHER","agentId":"awf_K2b","label":"verify:mutation","phase":"Verify"}\n' >> "$S/subagents/workflows/wf_K2/journal.jsonl"
+_chk "control: different key, the silent old agent still alerts" "4 1" "$(_d1 --run wf_K2) $(grep -c 'ALERT SILENT' "$TD/d1.out")"
+_mkrun wf_K3 Verify verify:mutation - 60 1
+printf '{"type":"started","key":"k","agentId":"awf_K3b","label":"verify:mutation","phase":"Verify"}\n' >> "$S/subagents/workflows/wf_K3/journal.jsonl"
+printf '{"description":"x"}' > "$S/subagents/workflows/wf_K3/agent-awf_K3b.meta.json"; : > "$S/subagents/workflows/wf_K3/agent-awf_K3b.jsonl"
+_touch "$S/subagents/workflows/wf_K3/agent-awf_K3b.meta.json" 10
+_chk "same key but the old agent still writes (two parallel agents): still judged" "4 1" "$(_d1 --run wf_K3) $(grep -c 'ALERT LONG' "$TD/d1.out")"
+_mkrun wf_K4 Build build:lot - 5 5 done
+_sl() { PF_LOT_MAX_ACTIVE="$1" _d1 --slots; }
+_chk "--slots: 3 active of 4, one free, rc 0" "0 slots used=3 max=4 free=1 runs=wf_K1,wf_K2,wf_K3" "$(_sl 4) $(cat "$TD/d1.out")"
+_chk "--slots: full, rc 4" "4 1" "$(_sl 3) $(grep -c 'used=3 max=3 free=0' "$TD/d1.out")"
+_chk "--slots: not measured, rc 3" 3 "$(LOT_WATCH_PROJECTS_DIR="$TD/nowhere" bash "$SELF" --slots > /dev/null 2>&1; echo $?)"
+_chk "--slots ignores --run (counts everything)" "0 1" "$(PF_LOT_MAX_ACTIVE=4 _d1 --run wf_K1 --slots) $(grep -c 'used=3' "$TD/d1.out")"
+_chk "--bilan: duration, agents, replaced" "0 1 1 1" "$(_d1 --run wf_K1 --bilan) $(grep -c 'SUMMARY run wf_K1: 59 min.*2 agent' "$TD/d1.out") $(grep -c '  10 min  verify:mutation  (replaced' "$TD/d1.out") $(grep -c '   [89] min  verify:mutation  (no result)' "$TD/d1.out")"
+_chk "--bilan without --run: rc 3" 3 "$(_d1 --bilan)"
+printf '#!/bin/sh\necho "passes of $1"\nexit 9\n' > "$HK/bilan.sh"; chmod +x "$HK/bilan.sh"
+LOT_WATCH_PROJECTS_DIR="$P9" PF_LOT_STATE_DIR="$TD/st14" PF_LOT_BILAN_CMD="$HK/bilan.sh" bash "$SELF" --run wf_K4 --wait --every 1 > "$TD/d1w.out" 2>&1; _rc=$?
+_chk "--wait: summary and its hook printed, hook rc without effect" "0 1 1" "$_rc $(grep -c 'SUMMARY run wf_K4' "$TD/d1w.out") $(grep -c '| passes of wf_K4' "$TD/d1w.out")"
+# STUCK: the agent returns its result during the CPU sample
+_mkrun wf_K5 Build build:lot "$TD/wt/wf_K5-1" 5 1; _tr wf_K5 wait
+( sleep 2; printf '{"type":"result","key":"k","agentId":"awf_K5","result":{}}\n' >> "$S/subagents/workflows/wf_K5/journal.jsonl" ) & _wp=$!; PIDS="$PIDS $_wp"
+_chk "STUCK: result returned during the sample, no alert" "0 0" "$(PF_LOT_CPU_SAMPLE_S=5 _d1 --run wf_K5) $(grep -c 'ALERT STUCK' "$TD/d1.out")"
+_mkrun wf_K6 Build build:lot "$TD/wt/wf_K6-1" 5 1; _tr wf_K6 wait
+_chk "control: no result, STUCK fires" "4 1" "$(_d1 --run wf_K6) $(grep -c 'ALERT STUCK' "$TD/d1.out")"
 S="$S_SAVE"
 
 # --summary
