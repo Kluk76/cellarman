@@ -14,6 +14,11 @@ example workflow, copy `skeleton/workflow-lot.example.js` again (and adjust the 
 
 ### Added
 
+- `pm-kit/kernel/pm-preflight.sh`: profile probes (section P11, `PF_PREFLIGHT_PROBES`). A project declares
+  `name|command` lines for checks the kernel cannot know about, such as a schema snapshot that has gone
+  stale; exit 0 is ok, 3 or a timeout is UNMEASURED, anything else a WARN carrying the first output line.
+  A probe never stops the sequencing; a malformed line is reported, never skipped.
+
 - `pm-kit/kernel/pm-preflight.sh`: `PF_DOCTOR_TTL_MIN` (a memory-doctor run with no FAIL is reused
   for that many minutes, and its age is printed; 0, the default, runs the doctor every time) and
   `PF_CACHE_DIR` (where the caches live; default `${XDG_CACHE_HOME:-~/.cache}/pm-kit`).
