@@ -349,6 +349,17 @@ is_claim_exempt() {
   return 1
 }
 
+# The map is parsed ONCE into arrays. Re-reading it with `read` for every path was the
+# dominant cost of a pre-flight on a map of a few thousand lines (112 s of CPU measured
+# on the origin project); the verdicts are byte-identical. bash 3.2 compatible (indexed arrays).
+MAP_N=0
+while read -r M O C G REST; do
+  case "$M" in ''|'#'*) continue ;; esac
+  [ -z "${G:-}" ] && continue
+  MAP_M[$MAP_N]=$M; MAP_O[$MAP_N]=$O; MAP_C[$MAP_N]=$C; MAP_G[$MAP_N]=$G
+  MAP_N=$((MAP_N + 1))
+done < "$MAP"
+
 for P in ${PATHS[@]+"${PATHS[@]}"}; do
   # Collect EVERY matching lane, not just the last one — a path legitimately
   # matches several lanes at different concerns (one owner's logic in a file,
@@ -359,12 +370,12 @@ for P in ${PATHS[@]+"${PATHS[@]}"}; do
   FROZEN_HITS=""; SPEC_MINE=""; SPEC_OTHER=""; SPEC_SHARED=""; SPEC_CONTESTED=""
   STAR_HITS=""; UNKNOWN_HITS=""
 
-  while read -r M O C G REST; do
-    case "$M" in ''|'#'*) continue ;; esac
-    [ -z "${G:-}" ] && continue
+  for ((MI = 0; MI < MAP_N; MI++)); do
+    G=${MAP_G[MI]}
     # shellcheck disable=SC2254
     case "$P" in
       $G)
+        M=${MAP_M[MI]}; O=${MAP_O[MI]}; C=${MAP_C[MI]}
         if [ "$G" = "*" ]; then
           STAR_HITS="$STAR_HITS
 $M	$O	$C	$G"
@@ -389,7 +400,7 @@ $M	$G" ;;
           esac
         fi ;;
     esac
-  done < "$MAP"
+  done
 
   # frozen is the one wall ratification cannot open — it dominates every other
   # lane match on this path, so nothing else needs evaluating.

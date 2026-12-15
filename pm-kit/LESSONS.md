@@ -546,3 +546,79 @@ The same family: a figure that was not measured is written "not measured", never
 (a duration, a slot count or a pass count of 0 reads as a fact), and a stuck-agent alert
 re-reads the journal after its second sample, since a result that arrives during the
 sample proves the agent was not stuck.
+
+## L31. Measure before blaming the machine
+
+Lots were slow, and the first suspects were the usual ones: too little memory, too many lots at
+once. An audit of a month of runs measured otherwise. Two causes carried the time. First, the
+throw-away database server the tests start generated a TLS certificate at every start (8 to 25 s of
+CPU each time; with a certificate supplied, 0.2 s). Second, short tests waited in the same queue as
+the long suites: 66 hours of waiting for 22 hours of execution. Neither memory nor the number of
+lots was the cause, and lowering the number of lots would have changed nothing.
+
+The remedies were all about the queue and the start-up, not the machine: ship the certificate with
+the test server; give short tests a token lane of their own; make the queue fair (at most N suites
+per working tree, and a waiting suite goes before the mutants of another). The rule: when a
+pipeline is slow, add up where the time goes per step (waiting vs running, per phase) before
+touching a limit, and keep the figure that proves the cause next to the remedy.
+
+## L32. The fix round starts only on a blocking defect in the code
+
+A lot ran a fix round (a fixer agent, then a re-check, then a full suite) whenever a verifier
+confirmed any finding. The audit found that round in 97 % of the lots, and 99 of them had no
+blocking defect at all: a missing test case, a wording, a nit. That was 22.9 hours of fixing and
+re-checking for findings nobody needed fixed by a machine.
+
+Give the severity a definition both verifiers share (blocking = a defect of behaviour in the
+delivered code, with the code file named; should-fix = a gap in a test, a text, robustness without
+visible effect; nit = the rest) and start the round only for a blocking finding outside the test
+directory. A round that does start handles every blocking finding. The other findings go into a
+`to_triage` list returned to the orchestrator, who fixes them or sets them aside in one line; they
+do not change the verdict. The verdict still never reads "ready" when a verifier died or the build
+gates are red. A blocking finding limited to the tests leaves "needs fixes" without starting
+anything. See `skeleton/workflow-lot.example.js` (`isCodeBlocker`, `fixPlan`, `deferMinor`).
+
+## L33. Verify by risk, not by size
+
+Verification effort tracked the size of the diff, so a one-line change to a price rule got the same
+(light) treatment as a CSS tweak, and a large, harmless page got the full one. Size is the wrong
+axis; the cost of a silent error is the right one. Use three levels and decide by the highest that
+applies:
+
+1. Text, CSS, a label, documentation: syntax check, pre-commit hook, a before/after capture. No lot.
+2. Ordinary logic (a page, a reader, a form): one builder agent, the test in fast mode, two to four
+   mutants of the diff, the orchestrator reads the diff itself (a separate reviewer adds little),
+   and a new reader is played once against the real production schema, read-only.
+3. Money, access, derived writers, migrations, a push to an external system, a file loaded
+   everywhere: the full lot, and the full suite once.
+
+When in doubt between two levels, take the higher. Never split a level-3 subject to make it pass as
+level 2. The full suite runs once, on the final code (L24), never inside the build or the fix.
+
+## L34. A test whose schema was typed by hand is green and wrong
+
+Twice in one day a new reader passed its test and then failed on production: the test built its
+tables from a schema written by hand, from memory, and the writer had remembered columns that do not
+exist. The test and the code agreed with each other, and with nothing else.
+
+Take the schema from production (a `--no-data` dump), never from a person, and make the pre-commit
+hook refuse a `CREATE TABLE` of a production table inside a test (the test asks a helper for the
+production definition). Then play each migration on the same engine and version as production: a
+test database on a different engine (MariaDB against MySQL 8, say) accepts statements the real one
+rejects (`ADD COLUMN IF NOT EXISTS`, `DROP INDEX IF EXISTS`), so "green on the test engine" proves
+nothing about the migration. And play a new reader once against the real schema, read-only, with
+the cases injected in memory, before any deploy.
+
+## L35. Every deploy ends with a smoke, and "deployed but red" has its own exit code
+
+A deploy that copies files and returns 0 says the copy worked, not that the application does. The
+page that was deployed can fail to compile on the server's interpreter version, or fail at its first
+query on a column the migration has not yet created, and nobody sees it until a user does.
+
+End the deploy script with a smoke that costs seconds: a syntax check of the deployed files on the
+server itself, a GET of each page the deploy touched (an authenticated one answers 200 or a
+redirect to login, never 500), and a search of the server's error log for fatal errors written since
+the copy started. Give the result its own exit code, distinct from "the deploy failed": the files
+are live, the state is red, and the person must fix it now rather than retry. A caller that reads
+"0" as "done" and a caller that reads "non-zero" as "nothing happened" are both wrong about that
+state, which is why it needs a code of its own.

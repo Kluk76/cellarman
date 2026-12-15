@@ -562,6 +562,7 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 : "${AGENT_GUARD_SETTINGS:=${PF_AGENT_GUARD_SETTINGS:-.claude/settings.json}}"
 if [ -n "$AGENT_GUARDS" ]; then
   _have_jq=0; command -v jq >/dev/null 2>&1 && _have_jq=1
+  _gcache="${PF_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pm-kit}"
   for G in $AGENT_GUARDS; do
     if [ ! -f "$REPO_ROOT/$G" ]; then
       warn guards "$G is declared in PF_AGENT_GUARDS and does not exist"
@@ -585,7 +586,18 @@ if [ -n "$AGENT_GUARDS" ]; then
       warn guards "$G is not referenced by any hook command in $AGENT_GUARD_SETTINGS: it is on disk but no session runs it"
       _gbad=1
     fi
-    bash "$REPO_ROOT/$G" --self-test > "$TMP/guard-selftest.log" 2>&1; _grc=$?
+    # A GREEN self-test is remembered by content: guard + its cases + this bash (+ jq). A guard with
+    # hundreds of cases cost tens of seconds per pre-flight for a file that had not changed in
+    # weeks. Anything but green is never cached; any change to the inputs plays the test again.
+    _gkey=$( { cat "$REPO_ROOT/$G" "$REPO_ROOT/${G%.*}.cases" 2>/dev/null; bash --version; command -v jq && jq --version; } 2>/dev/null | git hash-object --stdin 2>/dev/null)
+    _gfile="$_gcache/guard-$_gkey"
+    if [ -n "$_gkey" ] && [ -s "$_gfile" ]; then cp "$_gfile" "$TMP/guard-selftest.log"; _grc=0
+    else
+      bash "$REPO_ROOT/$G" --self-test > "$TMP/guard-selftest.log" 2>&1; _grc=$?
+      if [ "$_grc" = 0 ] && [ -n "$_gkey" ] && mkdir -p "$_gcache" 2>/dev/null; then
+        cp "$TMP/guard-selftest.log" "$_gfile.$$" 2>/dev/null && mv "$_gfile.$$" "$_gfile" 2>/dev/null
+      fi
+    fi
     if [ "$_grc" = 3 ]; then
       warn guards "$G --self-test tested NOTHING (rc=3: cases file missing or empty)"
       _gbad=1
@@ -1010,7 +1022,23 @@ elif [ -x "$DOCTOR" ]; then
   # quotes the doctor's own FAIL line(s) — a hard-coded cause sends the reader
   # chasing the wrong problem.
   # The doctor's exit code is read from the command itself, never through a pipe.
-  DALL=$("$DOCTOR" 2>/dev/null); DRC=$?
+  # PF_DOCTOR_TTL_MIN > 0: reuse a run that had NO FAIL for that many minutes, and SAY its age.
+  # Memory health does not move by the minute; the doctor can take tens of seconds. 0 (default) = always run it.
+  _dfile=""; _dage=""
+  case "${PF_DOCTOR_TTL_MIN:-0}" in ''|*[!0-9]*|0) ;; *)
+    _dkey=$( { printf '%s\n' "$REPO_ROOT"; cat "$DOCTOR" "${CONF:-/dev/null}"; } 2>/dev/null | git hash-object --stdin 2>/dev/null)
+    [ -n "$_dkey" ] && _dfile="${PF_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pm-kit}/doctor-$_dkey" ;;
+  esac
+  if [ -n "$_dfile" ] && [ -s "$_dfile" ] && [ -n "$(find "$_dfile" -mmin "-$PF_DOCTOR_TTL_MIN" 2>/dev/null)" ]; then
+    DALL=$(cat "$_dfile"); DRC=0
+    _dage=$(( ( $(date +%s) - $(stat -c %Y "$_dfile" 2>/dev/null || stat -f %m "$_dfile") ) / 60 ))
+    [ "$DO_JSON" = 1 ] || printf '         (doctor result reused, measured %s min ago; PF_DOCTOR_TTL_MIN=0 forces a fresh run)\n' "$_dage"
+  else
+    DALL=$("$DOCTOR" 2>/dev/null); DRC=$?
+    if [ -n "$_dfile" ] && [ "$DRC" = 0 ] && ! printf '%s\n' "$DALL" | grep -qE '^pm-doctor: FAIL ' && mkdir -p "${_dfile%/*}" 2>/dev/null; then
+      printf '%s\n' "$DALL" > "$_dfile.$$" 2>/dev/null && mv "$_dfile.$$" "$_dfile" 2>/dev/null
+    fi
+  fi
   DOUT=$(printf '%s\n' "$DALL" | grep -E '^pm-doctor: (WARN|FAIL) ' || true)
   if [ "$DRC" = 3 ]; then
     unmeasured memory "doctor.sh did not run (exit 3): $(printf '%s\n' "$DALL" | sed -n 's/^pm-doctor: NOT RUN — //p' | head -1)"
