@@ -638,3 +638,24 @@ Keep the cleanup on EXIT and make the signals leave:
 `exit` inside the signal handler fires the EXIT trap, so the cleanup still runs exactly once. Prove it
 the cheap way: `timeout 8 your-script` must return 124 in about 8 seconds and leave no child behind.
 
+## L37. A self-test that burns CPU bounds its loops and kills the whole tree
+
+A test case needed "a process that computes". It started `( cd dir && sh -c 'while :; do :; done' & echo $! )`.
+`$!` named the list subshell, not the shell running the loop, and the cleanup killed only that pid: the
+loop survived the test, and survived again each time the test was interrupted. Two cores sat at 100 % for
+80 minutes before another session noticed.
+
+Three habits prevent it. Bound every loop a test starts (`i=0; while [ $i -lt 30000000 ]; do i=$((i+1)); done`
+runs for seconds to minutes, then ends by itself), so a test killed before its cleanup leaves nothing
+endless. Launch the helper directly, without a subshell list, so that `$!` is the process you will kill.
+Make the cleanup kill the children too (`pkill -KILL -P "$pid"` before `kill -KILL "$pid"`). Then prove it:
+after the test, list the processes whose command line matches the loop.
+
+## L38. A result cache must key on every input the measurement reads, not only on what git sees
+
+A pre-flight verdict reused for a few minutes is a good idea until the state it measured changes without
+git noticing: a deploy, a write in production, a service restarted, a file ignored by git. The reused
+verdict then says "green" about a world that no longer exists, and it says it in the reassuring direction.
+Key the cache on everything the measurement reads (HEAD, the working-tree status, the arguments, the
+versions of the tools it ran) and give the caller a way to force a fresh run for the changes git cannot
+see. Print the age of a reused result every time, so nobody mistakes it for a new measurement.

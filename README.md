@@ -331,6 +331,7 @@ written outside list items, and which shipped hooks are wired in
 | `pm-kit/kernel/claim.sh` | The only writer of claim rows. |
 | `pm-kit/kernel/session-ledger.sh` | PostToolUse hook: which session wrote which memory file. |
 | `pm-kit/lint-claims-session.sh` | Pre-commit gate for claim rows. |
+| `pm-kit/etat-court.sh` | The build state in about 2 KB without the PM: live claims by age, plan items in progress. Re-read from the sources at each call, writes nothing. Exit 0 / 3 / 64; `--self-test`. |
 | `pm-kit/doctor.sh` | Memory health. Exits 0 unless `--strict` (1 on a FAIL); 3 when it did not run. |
 | `pm-kit/catalog.sh` | Catalog of topic files; `--grep`, `--audit`. |
 | `pm-kit/load-telemetry.sh` | PostToolUse hook: counts topic-file reads. |

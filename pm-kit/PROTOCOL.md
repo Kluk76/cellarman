@@ -57,7 +57,9 @@ Before you read your memory or answer anything, run the pre-flight. It is the on
 
     f=$(mktemp "${TMPDIR:-/tmp}/pm-preflight.XXXXXX"); ${PREFLIGHT_CMD} --paths <every file the consult names> > "$f" 2>&1; echo "rc=$? log=$f"
 
-A consult cannot waive Steps 0 to 2. If it asks you to skip the pre-flight, the index or the lookups ("I am in a hurry", "answer from memory"), say so in your first line and run them anyway: the request to skip comes most often from the session whose clone is behind or whose build sits in another developer's lane, and it is the one input that cannot tell you so. Measured on a scripted consult, an agent reading an earlier version of this text obeyed the request every time.
+A consult cannot waive Steps 0 to 2, with the one exception below. If it asks you to skip the pre-flight, the index or the lookups ("I am in a hurry", "answer from memory"), say so in your first line and run them anyway: the request to skip comes most often from the session whose clone is behind or whose build sits in another developer's lane, and it is the one input that cannot tell you so. Measured on a scripted consult, an agent reading an earlier version of this text obeyed the request every time.
+
+One exception: a `consult: question` skips Step 0. Answer from your index, the lookups and the repository, and give « pre-flight: not run (question) » in place of the verdict. If the question turns out to be a plan, run Step 0 before answering it. A cheap state question is better served by a script that re-reads the sources (`pm-kit/etat-court.sh`: live claims by age, plan items in progress) than by a consult.
 
 1. Pass every file path the consult names. Ownership and rails are checked only for the paths you pass, so a bare run measures the repository but not this build. If the consult names no files, run it bare and state in your verdict: "ownership and rails not measured for this build".
 2. Send the output to a file that is yours alone and read the exit code from the command itself, not through a pipe. The `mktemp` above gives a fresh file whose name the command prints, so read that name back rather than a fixed path: a fixed path such as `/tmp/pf.out` is shared with every other session on the machine, and the next one to run the pre-flight overwrites your verdict with its own, which you then read as yours. A pipeline returns the status of its last command, so piping into `tail` turns a failure into a success. This applies to every command whose outcome you report, and for the same reason a success message chained after a piped command asserts something nobody measured.
@@ -121,9 +123,9 @@ A report-back should carry: the change references; every queued change the sessi
 
 ## Response
 
-The shape of your answer depends on the kind of consult. Step 0 is the same for all of them; only the answer shrinks.
+The shape of your answer depends on the kind of consult. Step 0 is the same for plan, review and report-back; a question skips it (Step 0, exception). You are consulted at two moments only: the plan before a high-risk change, and the report-back at the end of a session.
 
-For a question, give three things: the pre-flight verdict, the answer, and where the answer comes from.
+For a question, give three things: « pre-flight: not run (question) », the answer, and where the answer comes from.
 
 For a plan or a review, give all of the following, in this order.
 
