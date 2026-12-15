@@ -356,7 +356,7 @@ MAP_N=0
 while read -r M O C G REST; do
   case "$M" in ''|'#'*) continue ;; esac
   [ -z "${G:-}" ] && continue
-  MAP_M[$MAP_N]=$M; MAP_O[$MAP_N]=$O; MAP_C[$MAP_N]=$C; MAP_G[$MAP_N]=$G
+  MAP_M[MAP_N]=$M; MAP_O[MAP_N]=$O; MAP_C[MAP_N]=$C; MAP_G[MAP_N]=$G
   MAP_N=$((MAP_N + 1))
 done < "$MAP"
 

@@ -428,6 +428,18 @@ _host_section() {
 #                      UNMEASURED; anything else = WARN carrying the first non-empty output line.
 # A project states here what the kernel cannot know (a stale fixture, a snapshot to refresh), without
 # a kernel change per check. A probe never stops the sequencing.
+# _probe_bounded <seconds> <command>: runs the command from the repo root, killed after <seconds> when no
+# timeout(1)/gtimeout exists (stock macOS); a killed probe returns 124, like timeout(1).
+_probe_bounded() {
+  local _f _p _w _rc
+  _f=$(mktemp "${TMPDIR:-/tmp}/pf-probe.XXXXXX") || return 3
+  ( cd "${PF_PROBE_ROOT:-$REPO_ROOT}" && exec bash -c "$2" ) > "$_f" 2>&1 & _p=$!
+  ( sleep "$1"; kill -TERM "$_p" 2>/dev/null && : > "$_f.killed" ) & _w=$!
+  wait "$_p" 2>/dev/null; _rc=$?
+  kill "$_w" 2>/dev/null; wait "$_w" 2>/dev/null
+  cat "$_f"; [ -e "$_f.killed" ] && _rc=124
+  rm -f "$_f" "$_f.killed"; return "$_rc"
+}
 _probe_section() {
   [ -n "${PF_PREFLIGHT_PROBES:-}" ] || return 0
   local _line _n _c _o _r _to=""
@@ -437,8 +449,8 @@ _probe_section() {
     case "$_line" in ''|\#*) continue ;; esac
     _n=${_line%%|*}; _c=${_line#*|}
     [ "$_n" != "$_line" ] && [ -n "$_c" ] || { unmeasured probe "malformed probe line (want name|command): $_line"; continue; }
-    if [ -n "$_to" ]; then _o=$(cd "$REPO_ROOT" && $_to "${PF_PREFLIGHT_PROBE_TIMEOUT:-15}" bash -c "$_c" 2>&1); _r=$?
-    else _o=$(cd "$REPO_ROOT" && bash -c "$_c" 2>&1); _r=$?; fi
+    if [ -n "$_to" ]; then _o=$(cd "${PF_PROBE_ROOT:-$REPO_ROOT}" && $_to "${PF_PREFLIGHT_PROBE_TIMEOUT:-15}" bash -c "$_c" 2>&1); _r=$?
+    else _o=$(_probe_bounded "${PF_PREFLIGHT_PROBE_TIMEOUT:-15}" "$_c"); _r=$?; fi
     _o=$(printf '%s\n' "$_o" | sed '/^[[:space:]]*$/d' | head -n 1)
     case "$_r" in
       0) ok "probe:$_n" "${_o:-ok}" ;;
@@ -473,7 +485,7 @@ if [ "$SELFTEST" = 1 ]; then
   _tchk "a pattern matching nothing gives ok" 1 "$(grep -c 'ok.*host-procs.*0 matching' "$_td/ok.out")"
   ( PF_HOST_PROC_PATTERNS=; PF_HOST_MEM_MIN_MB=; PF_HOST_SCRATCH_DIRS=; PF_HOST_DISK_MIN_GB=; PF_HOST_IDLE_CMD=; _host_section ) > "$_td/off.out" 2>&1
   _tchk "no key set: the section prints nothing" 0 "$(wc -c < "$_td/off.out" | tr -d ' ')"
-  ( REPO_ROOT="$_td"; PF_PREFLIGHT_PROBE_TIMEOUT=2; PF_PREFLIGHT_PROBES='good|echo fine
+  ( PF_PROBE_ROOT="$_td"; PF_PREFLIGHT_PROBE_TIMEOUT=2; PF_PREFLIGHT_PROBES='good|echo fine
 late|echo; echo photo is 9 days old; exit 5
 gone|exit 3
 slow|sleep 5
@@ -482,6 +494,10 @@ bad line'; _probe_section; echo "RC=$RC STOP=$STOP_N" ) > "$_td/probe.out" 2>&1
   _tchk "a probe exiting 5 gives a WARN with its first non-empty line" 1 "$(grep -c 'WARN.*probe:late.*photo is 9 days old' "$_td/probe.out")"
   _tchk "a probe exiting 3 is UNMEASURED" 1 "$(grep -c 'UNMEASURED.*probe:gone' "$_td/probe.out")"
   _tchk "a probe over its timeout is UNMEASURED" 1 "$(grep -c 'UNMEASURED.*probe:slow.*rc=124' "$_td/probe.out")"
+  ( PF_PROBE_ROOT="$_td"; _o=$(_probe_bounded 1 'sleep 5; echo late'); echo "rc=$? out=$_o" ) > "$_td/bounded.out" 2>&1
+  _tchk "without timeout(1) a probe is still killed at its limit (rc 124)" 1 "$(grep -c '^rc=124 out=$' "$_td/bounded.out")"
+  ( PF_PROBE_ROOT="$_td"; _o=$(_probe_bounded 5 'echo quick; exit 5'); echo "rc=$? out=$_o" ) > "$_td/bounded2.out" 2>&1
+  _tchk "without timeout(1) a quick probe keeps its rc and output" 1 "$(grep -c '^rc=5 out=quick$' "$_td/bounded2.out")"
   _tchk "a malformed line is UNMEASURED, never skipped" 1 "$(grep -c 'UNMEASURED.*malformed probe line' "$_td/probe.out")"
   _tchk "probes never STOP" "STOP=0" "$(sed -n 's/^RC=[0-9]* //p' "$_td/probe.out")"
   ( PF_PREFLIGHT_PROBES=; _probe_section ) > "$_td/probe0.out" 2>&1
