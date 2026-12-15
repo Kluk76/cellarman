@@ -12,6 +12,12 @@ script that needs no PM consult. To adopt: copy `pm-kit/kernel/pm-preflight.sh`,
 `pm-kit/kernel/lot-watch.sh`, `pm-kit/PROTOCOL.md` (and paste the kernel into your agent file again)
 and the new `pm-kit/etat-court.sh`; the new profile keys are optional.
 
+The compliance harness follows the kernel: a `consult: question` no longer runs the pre-flight, so
+`tests/comply/spec.tsv` grades the pre-flight steps on plans only and asks a question to read the
+index whole and say « pre-flight: not run (question) » (new steps `index_read_question` and
+`preflight_skip_stated`, kernel hash re-baselined, fixture and question scenarios updated, self-test
+cases G5).
+
 ### Added
 
 - `pm-kit/etat-court.sh`: the build state in about 2 KB without the PM. Live claims (last row per slug is

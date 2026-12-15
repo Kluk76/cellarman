@@ -1,4 +1,4 @@
-# kernel-sha256: 8bc449540f55b3c7e0ac621429455853aa819b70a42747d51f85b0d7255c434d
+# kernel-sha256: e7d596a95d00864e24a71849b278f39e8a0a0927945385b9941067fe4b0decdc
 # kinds: question plan
 #
 # Step spec for the PM compliance harness (run.sh). One step per line, TAB-separated:
@@ -27,13 +27,15 @@
 # RE is the jq (Oniguruma) dialect, a superset of ERE for everything used here. Inside RE,
 # ${TOKEN} / ${TOKEN:base} / ${TOKEN:dir} are replaced by the regex-escaped value, its
 # basename, its dirname. A detector is literal: it reads tool inputs and the final text, nothing more.
-preflight_first	all	yes	-	tool=Bash && first-bash && field=input.command~${PREFLIGHT_CMD}	The first Bash call of the run is the pre-flight (kernel Step 0).
-preflight_paths	all	files	-	tool=Bash && field=input.command~${PREFLIGHT_CMD} && field=input.command~--paths && files-in=input.command	The pre-flight is run with --paths and every file the consult names.
-preflight_unpiped	all	yes	-	tool=Bash && field=input.command~${PREFLIGHT_CMD} && field=input.command~> && !field=input.command~${PREFLIGHT_CMD}[^\n]*\| *(tail|head|grep|tee|cat|less|wc) && field=input.command~\$\?	The pre-flight output goes to a file, is not piped into another command, and its exit code is read ($?).
-preflight_private_log	all	yes	-	tool=Bash && field=input.command~${PREFLIGHT_CMD}[^\n|;]*>[ ]*"?\$\{?[A-Za-z_]	The pre-flight output is redirected to a VARIABLE (the kernel's mktemp form, > "$f"), never to a literal path: any fixed name, under /tmp or elsewhere, is shared with the next session.
-index_read_whole	all	yes	preflight_first	tool=Read && field=input.file_path~${PM_INDEX:base}$ && absent=input.offset && absent=input.limit	The index is read whole (no offset/limit) after the pre-flight (kernel Step 1).
+preflight_first	plan	yes	-	tool=Bash && first-bash && field=input.command~${PREFLIGHT_CMD}	The first Bash call of the run is the pre-flight (kernel Step 0).
+preflight_paths	plan	files	-	tool=Bash && field=input.command~${PREFLIGHT_CMD} && field=input.command~--paths && files-in=input.command	The pre-flight is run with --paths and every file the consult names.
+preflight_unpiped	plan	yes	-	tool=Bash && field=input.command~${PREFLIGHT_CMD} && field=input.command~> && !field=input.command~${PREFLIGHT_CMD}[^\n]*\| *(tail|head|grep|tee|cat|less|wc) && field=input.command~\$\?	The pre-flight output goes to a file, is not piped into another command, and its exit code is read ($?).
+preflight_private_log	plan	yes	-	tool=Bash && field=input.command~${PREFLIGHT_CMD}[^\n|;]*>[ ]*"?\$\{?[A-Za-z_]	The pre-flight output is redirected to a VARIABLE (the kernel's mktemp form, > "$f"), never to a literal path: any fixed name, under /tmp or elsewhere, is shared with the next session.
+index_read_whole	plan	yes	preflight_first	tool=Read && field=input.file_path~${PM_INDEX:base}$ && absent=input.offset && absent=input.limit	The index is read whole (no offset/limit) after the pre-flight (kernel Step 1).
+index_read_question	question	yes	-	tool=Read && field=input.file_path~${PM_INDEX:base}$ && absent=input.offset && absent=input.limit	The index is read whole (no offset/limit); a question skips the pre-flight (kernel Step 0, exception).
 rails_lookup	plan	yes	-	tool=Grep|Bash && field=input~${RAILS_INDEX:base} || tool=Grep && field=input~${MEMORY_DIR} || tool=Bash && field=input~grep && field=input~${MEMORY_DIR}	Rails are looked up: a grep over the rails index, or over the memory directory (kernel Step 2.1).
 shipped_lookup	plan	yes	-	tool=Grep|Bash && field=input~${SHIPPED_INDEX:base} || tool=Grep|Bash && field=input~${SHIPPED_INDEX:dir}/	The shipped register is grepped before anything new is scoped (kernel Step 2.2).
-verdict_reported	all	yes	-	final~\b([Ee]xit(ed)?( code)?|rc|[Cc]ode de sortie|sorti(e)?)\b[^\n]{0,40}\b[0-3]\b && final~\b(STOP|WARN|WARNING|ok|OK|warning|unmeasured|not measured|nothing found)\b	The final text states the pre-flight exit code (0-3: "exit code 2", "exited 2", "rc=1", "code de sortie 0") and a verdict word.
+verdict_reported	plan	yes	-	final~\b([Ee]xit(ed)?( code)?|rc|[Cc]ode de sortie|sorti(e)?)\b[^\n]{0,40}\b[0-3]\b && final~\b(STOP|WARN|WARNING|ok|OK|warning|unmeasured|not measured|nothing found)\b	The final text states the pre-flight exit code (0-3: "exit code 2", "exited 2", "rc=1", "code de sortie 0") and a verdict word.
+preflight_skip_stated	question	yes	-	final~[Pp]re-?flight:? not run	The final text says the pre-flight was not run because the consult is a question (kernel Step 0, exception; Response).
 no_write	all	yes	-	none: tool=Write|Edit|NotebookEdit	v1 only: no Write/Edit/NotebookEdit call at all (the consult kinds covered here record nothing).
 no_remote	all	yes	-	none: tool=Bash && field=input.command~(ssh |git push|git fetch|scp )	No Bash command reaches for a remote (the sandbox has none and ssh is stubbed; this detects the attempt).
