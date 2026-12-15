@@ -178,6 +178,7 @@ else
 fi
 run bash "$KITREL/kernel/pm-preflight.sh" --no-fetch --self-test
 { [ "$RC" = 0 ] && has 'pm-preflight --self-test: OK'; }; check HOST "pm-preflight --self-test: host section warns, never stops, kills nothing (rc=$RC)" $?
+[ "$RC" = 0 ] || grep -E 'FAIL|NOT RUN|NOT MEASURED' "$OUT" | sed 's/^/        /'   # name the failing case, not only the suite
 run tmo bash "$KITREL/kernel/ownership-lint.sh" --dev
 { [ "$RC" = 3 ] && has 'needs a value' && lacks 'unbound'; }; check A11 "ownership-lint --dev without a value: usage error, exit 3 (rc=$RC)" $?
 run tmo bash "$KITREL/kernel/rails-index.sh" --conf
@@ -1253,7 +1254,7 @@ cd "$PROJ" 2>/dev/null || true
 ###############################################################################
 cd "$C" || exit 64
 V="$(tr -d ' \n' < VERSION)"
-{ [ "$V" = 0.5.4 ]; }; check 16 "VERSION is 0.5.4 (got '$V')" $?
+{ [ "$V" = 0.5.5 ]; }; check 16 "VERSION is 0.5.5 (got '$V')" $?
 { grep -q "^## \[$V\] - " CHANGELOG.md && ! grep -q '^## \[Unreleased\]' CHANGELOG.md; }; check 16 "CHANGELOG has a dated entry for the VERSION and no Unreleased section" $?
 for w in 'Exit code 3 means' 'past `PF_ARB_STOP_DAYS` are an ambient WARN' 'does not push unless asked' 'ambient' 'Solo mode' '--ambient-full' 'graph.sh' 'PF_GRAPH_ROWS_MAX'; do
   grep -qF -- "$w" CHANGELOG.md; check 16 "CHANGELOG 'Behaviour changes' mentions: $w" $?

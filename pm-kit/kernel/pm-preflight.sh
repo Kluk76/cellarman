@@ -37,7 +37,7 @@
 #   pm-preflight.sh --probe-db                       # + live deploy-target/schema probes
 #   pm-preflight.sh --no-fetch                       # skip network (offline)
 #   pm-preflight.sh --json                           # machine-readable summary
-#   pm-preflight.sh --self-test                      # host section on fake processes (needs a profile); also runs
+#   pm-preflight.sh --self-test                      # host section on fake processes + profile probes (PF_PREFLIGHT_PROBES); also runs
 #                                                    # host-sweep.sh --self-test. Exit 0 ok, 1 failure, 3 not measured
 #   pm-preflight.sh --ambient-full                   # print EVERY ambient rail verbatim.
 #                                                    # Default: the rails keyed to the
@@ -422,6 +422,46 @@ _host_section() {
   fi
 }
 
+# ── profile probes (WARN only) ─────────────────────────────────────────────────
+# PF_PREFLIGHT_PROBES  one probe per line, `name|command`, run from the repo root with a timeout of
+#                      PF_PREFLIGHT_PROBE_TIMEOUT seconds (default 15). Exit 0 = ok; 3 or a timeout =
+#                      UNMEASURED; anything else = WARN carrying the first non-empty output line.
+# A project states here what the kernel cannot know (a stale fixture, a snapshot to refresh), without
+# a kernel change per check. A probe never stops the sequencing.
+# _probe_bounded <seconds> <command>: runs the command from the repo root, killed after <seconds> when no
+# timeout(1)/gtimeout exists (stock macOS); a killed probe returns 124, like timeout(1).
+_probe_bounded() {
+  local _f _p _w _rc
+  _f=$(mktemp "${TMPDIR:-/tmp}/pf-probe.XXXXXX") || return 3
+  ( cd "${PF_PROBE_ROOT:-$REPO_ROOT}" && exec bash -c "$2" ) > "$_f" 2>&1 & _p=$!
+  ( sleep "$1"; kill -TERM "$_p" 2>/dev/null && : > "$_f.killed" ) & _w=$!
+  wait "$_p" 2>/dev/null; _rc=$?
+  kill "$_w" 2>/dev/null; wait "$_w" 2>/dev/null
+  cat "$_f"; [ -e "$_f.killed" ] && _rc=124
+  rm -f "$_f" "$_f.killed"; return "$_rc"
+}
+_probe_section() {
+  [ -n "${PF_PREFLIGHT_PROBES:-}" ] || return 0
+  local _line _n _c _o _r _to=""
+  if command -v timeout >/dev/null 2>&1; then _to=timeout; elif command -v gtimeout >/dev/null 2>&1; then _to=gtimeout; fi
+  sec "profile probes"
+  while IFS= read -r _line; do
+    case "$_line" in ''|\#*) continue ;; esac
+    _n=${_line%%|*}; _c=${_line#*|}
+    [ "$_n" != "$_line" ] && [ -n "$_c" ] || { unmeasured probe "malformed probe line (want name|command): $_line"; continue; }
+    if [ -n "$_to" ]; then _o=$(cd "${PF_PROBE_ROOT:-$REPO_ROOT}" && $_to "${PF_PREFLIGHT_PROBE_TIMEOUT:-15}" bash -c "$_c" 2>&1); _r=$?
+    else _o=$(_probe_bounded "${PF_PREFLIGHT_PROBE_TIMEOUT:-15}" "$_c"); _r=$?; fi
+    _o=$(printf '%s\n' "$_o" | sed '/^[[:space:]]*$/d' | head -n 1)
+    case "$_r" in
+      0) ok "probe:$_n" "${_o:-ok}" ;;
+      3|124) unmeasured "probe:$_n" "rc=$_r${_o:+ — $_o}" ;;
+      *) warn "probe:$_n" "${_o:-rc=$_r, no output}" ;;
+    esac
+  done <<EOF
+$PF_PREFLIGHT_PROBES
+EOF
+}
+
 # --self-test: fake processes, one orphan and one not; the host section must WARN about them and kill NOTHING.
 if [ "$SELFTEST" = 1 ]; then
   _tag="hpreflight$$x$RANDOM"; _tf=0; _td="$(mktemp -d "${TMPDIR:-/tmp}/pm-preflight-st.XXXXXX")" || exit 3
@@ -445,6 +485,23 @@ if [ "$SELFTEST" = 1 ]; then
   _tchk "a pattern matching nothing gives ok" 1 "$(grep -c 'ok.*host-procs.*0 matching' "$_td/ok.out")"
   ( PF_HOST_PROC_PATTERNS=; PF_HOST_MEM_MIN_MB=; PF_HOST_SCRATCH_DIRS=; PF_HOST_DISK_MIN_GB=; PF_HOST_IDLE_CMD=; _host_section ) > "$_td/off.out" 2>&1
   _tchk "no key set: the section prints nothing" 0 "$(wc -c < "$_td/off.out" | tr -d ' ')"
+  ( PF_PROBE_ROOT="$_td"; PF_PREFLIGHT_PROBE_TIMEOUT=2; PF_PREFLIGHT_PROBES='good|echo fine
+late|echo; echo photo is 9 days old; exit 5
+gone|exit 3
+slow|sleep 5
+bad line'; _probe_section; echo "RC=$RC STOP=$STOP_N" ) > "$_td/probe.out" 2>&1
+  _tchk "a probe exiting 0 gives ok" 1 "$(grep -c 'ok.*probe:good.*fine' "$_td/probe.out")"
+  _tchk "a probe exiting 5 gives a WARN with its first non-empty line" 1 "$(grep -c 'WARN.*probe:late.*photo is 9 days old' "$_td/probe.out")"
+  _tchk "a probe exiting 3 is UNMEASURED" 1 "$(grep -c 'UNMEASURED.*probe:gone' "$_td/probe.out")"
+  _tchk "a probe over its timeout is UNMEASURED" 1 "$(grep -c 'UNMEASURED.*probe:slow.*rc=124' "$_td/probe.out")"
+  ( PF_PROBE_ROOT="$_td"; _o=$(_probe_bounded 1 'sleep 5; echo late'); echo "rc=$? out=$_o" ) > "$_td/bounded.out" 2>&1
+  _tchk "without timeout(1) a probe is still killed at its limit (rc 124)" 1 "$(grep -c '^rc=124 out=$' "$_td/bounded.out")"
+  ( PF_PROBE_ROOT="$_td"; _o=$(_probe_bounded 5 'echo quick; exit 5'); echo "rc=$? out=$_o" ) > "$_td/bounded2.out" 2>&1
+  _tchk "without timeout(1) a quick probe keeps its rc and output" 1 "$(grep -c '^rc=5 out=quick$' "$_td/bounded2.out")"
+  _tchk "a malformed line is UNMEASURED, never skipped" 1 "$(grep -c 'UNMEASURED.*malformed probe line' "$_td/probe.out")"
+  _tchk "probes never STOP" "STOP=0" "$(sed -n 's/^RC=[0-9]* //p' "$_td/probe.out")"
+  ( PF_PREFLIGHT_PROBES=; _probe_section ) > "$_td/probe0.out" 2>&1
+  _tchk "no probe declared: nothing printed" 0 "$(wc -c < "$_td/probe0.out" | tr -d ' ')"
   bash "$KIT_DIR/host-sweep.sh" --self-test > "$_td/sweep.out" 2>&1; _src=$?
   _tchk "host-sweep.sh --self-test rc" 0 "$_src"
   [ "$_tf" -eq 0 ] && { echo "pm-preflight --self-test: OK"; exit 0; }
@@ -562,6 +619,7 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 : "${AGENT_GUARD_SETTINGS:=${PF_AGENT_GUARD_SETTINGS:-.claude/settings.json}}"
 if [ -n "$AGENT_GUARDS" ]; then
   _have_jq=0; command -v jq >/dev/null 2>&1 && _have_jq=1
+  _gcache="${PF_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pm-kit}"
   for G in $AGENT_GUARDS; do
     if [ ! -f "$REPO_ROOT/$G" ]; then
       warn guards "$G is declared in PF_AGENT_GUARDS and does not exist"
@@ -585,7 +643,18 @@ if [ -n "$AGENT_GUARDS" ]; then
       warn guards "$G is not referenced by any hook command in $AGENT_GUARD_SETTINGS: it is on disk but no session runs it"
       _gbad=1
     fi
-    bash "$REPO_ROOT/$G" --self-test > "$TMP/guard-selftest.log" 2>&1; _grc=$?
+    # A GREEN self-test is remembered by content: guard + its cases + this bash (+ jq). A guard with
+    # hundreds of cases cost tens of seconds per pre-flight for a file that had not changed in
+    # weeks. Anything but green is never cached; any change to the inputs plays the test again.
+    _gkey=$( { cat "$REPO_ROOT/$G" "$REPO_ROOT/${G%.*}.cases" 2>/dev/null; bash --version; command -v jq && jq --version; } 2>/dev/null | git hash-object --stdin 2>/dev/null)
+    _gfile="$_gcache/guard-$_gkey"
+    if [ -n "$_gkey" ] && [ -s "$_gfile" ]; then cp "$_gfile" "$TMP/guard-selftest.log"; _grc=0
+    else
+      bash "$REPO_ROOT/$G" --self-test > "$TMP/guard-selftest.log" 2>&1; _grc=$?
+      if [ "$_grc" = 0 ] && [ -n "$_gkey" ] && mkdir -p "$_gcache" 2>/dev/null; then
+        cp "$TMP/guard-selftest.log" "$_gfile.$$" 2>/dev/null && mv "$_gfile.$$" "$_gfile" 2>/dev/null
+      fi
+    fi
     if [ "$_grc" = 3 ]; then
       warn guards "$G --self-test tested NOTHING (rc=3: cases file missing or empty)"
       _gbad=1
@@ -1010,7 +1079,23 @@ elif [ -x "$DOCTOR" ]; then
   # quotes the doctor's own FAIL line(s) — a hard-coded cause sends the reader
   # chasing the wrong problem.
   # The doctor's exit code is read from the command itself, never through a pipe.
-  DALL=$("$DOCTOR" 2>/dev/null); DRC=$?
+  # PF_DOCTOR_TTL_MIN > 0: reuse a run that had NO FAIL for that many minutes, and SAY its age.
+  # Memory health does not move by the minute; the doctor can take tens of seconds. 0 (default) = always run it.
+  _dfile=""; _dage=""
+  case "${PF_DOCTOR_TTL_MIN:-0}" in ''|*[!0-9]*|0) ;; *)
+    _dkey=$( { printf '%s\n' "$REPO_ROOT"; cat "$DOCTOR" "${CONF:-/dev/null}"; } 2>/dev/null | git hash-object --stdin 2>/dev/null)
+    [ -n "$_dkey" ] && _dfile="${PF_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pm-kit}/doctor-$_dkey" ;;
+  esac
+  if [ -n "$_dfile" ] && [ -s "$_dfile" ] && [ -n "$(find "$_dfile" -mmin "-$PF_DOCTOR_TTL_MIN" 2>/dev/null)" ]; then
+    DALL=$(cat "$_dfile"); DRC=0
+    _dage=$(( ( $(date +%s) - $(stat -c %Y "$_dfile" 2>/dev/null || stat -f %m "$_dfile") ) / 60 ))
+    [ "$DO_JSON" = 1 ] || printf '         (doctor result reused, measured %s min ago; PF_DOCTOR_TTL_MIN=0 forces a fresh run)\n' "$_dage"
+  else
+    DALL=$("$DOCTOR" 2>/dev/null); DRC=$?
+    if [ -n "$_dfile" ] && [ "$DRC" = 0 ] && ! printf '%s\n' "$DALL" | grep -qE '^pm-doctor: FAIL ' && mkdir -p "${_dfile%/*}" 2>/dev/null; then
+      printf '%s\n' "$DALL" > "$_dfile.$$" 2>/dev/null && mv "$_dfile.$$" "$_dfile" 2>/dev/null
+    fi
+  fi
   DOUT=$(printf '%s\n' "$DALL" | grep -E '^pm-doctor: (WARN|FAIL) ' || true)
   if [ "$DRC" = 3 ]; then
     unmeasured memory "doctor.sh did not run (exit 3): $(printf '%s\n' "$DALL" | sed -n 's/^pm-doctor: NOT RUN — //p' | head -1)"
@@ -1219,6 +1304,9 @@ fi
 
 # ── P10 · host (WARN only; see _host_section) ─────────────────────────────────
 _host_section
+
+# ── P11 · profile probes (WARN only; see _probe_section) ───────────────────────
+_probe_section
 
 # ── verdict ────────────────────────────────────────────────────────────────────
 if [ "$DO_JSON" = 1 ]; then

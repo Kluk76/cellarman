@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.5] - 2026-12-15
+
+The pre-flight is several times faster with identical verdicts, and the example lot workflow no
+longer starts its fix round for findings that are not blocking. `PROTOCOL.md` did not change. To
+adopt: copy `pm-kit/kernel/ownership-lint.sh` and `pm-kit/kernel/pm-preflight.sh`; if you use the
+example workflow, copy `skeleton/workflow-lot.example.js` again (and adjust the `tests/` pattern in
+`isCodeBlocker`); the new profile keys are optional; see `pm-kit/LESSONS.md` L31 to L35.
+
+### Added
+
+- `pm-kit/kernel/pm-preflight.sh`: profile probes (section P11, `PF_PREFLIGHT_PROBES`). A project declares
+  `name|command` lines for checks the kernel cannot know about, such as a schema snapshot that has gone
+  stale; exit 0 is ok, 3 or a timeout is UNMEASURED, anything else a WARN carrying the first output line.
+  A probe never stops the sequencing; a malformed line is reported, never skipped.
+
+- `pm-kit/kernel/pm-preflight.sh`: `PF_DOCTOR_TTL_MIN` (a memory-doctor run with no FAIL is reused
+  for that many minutes, and its age is printed; 0, the default, runs the doctor every time) and
+  `PF_CACHE_DIR` (where the caches live; default `${XDG_CACHE_HOME:-~/.cache}/pm-kit`).
+- `skeleton/workflow-lot.example.js`: a shared severity definition for the verifiers, and a
+  `to_triage` list in the light result for the findings that are not blocking.
+- `profiles/example.conf`: the two keys above.
+- `pm-kit/LESSONS.md` L31 to L35: measure before blaming the machine; the fix round starts only on a
+  blocking defect in the code; verify by risk, not by size; a test whose schema was typed by hand is
+  green and wrong; every deploy ends with a smoke and "deployed but red" has its own exit code.
+
+### Changed
+
+- `pm-kit/kernel/ownership-lint.sh`: the ownership map is parsed once into arrays instead of being
+  re-read for every path (112 s of CPU per pre-flight on a 3,500-line map on the origin project).
+  Output is byte-identical.
+- `pm-kit/kernel/pm-preflight.sh`: a GREEN agent-guard self-test is remembered by content (guard,
+  its cases file, bash and jq versions); any change plays it again, and a red or untested result is
+  never cached. On the origin project the pre-flight went from 99 s to 8 s.
+- `skeleton/workflow-lot.example.js`: the fix round runs only when a confirmed finding is blocking
+  and touches something other than `tests/` (it ran in 97 % of the origin project's lots, 99 of
+  them with no blocking defect). A blocking finding limited to tests leaves the verdict
+  `needs_fixes` and starts nothing; the verdict becomes `ready` for non-blocking findings only if
+  every verifier answered and the build gates are green.
+
 ## [0.5.4] - 2026-12-13
 
 The orphan sweep no longer kills a live, detached job, and `lot-watch.sh` raises fewer false alarms and
