@@ -622,3 +622,19 @@ the copy started. Give the result its own exit code, distinct from "the deploy f
 are live, the state is red, and the person must fix it now rather than retry. A caller that reads
 "0" as "done" and a caller that reads "non-zero" as "nothing happened" are both wrong about that
 state, which is why it needs a code of its own.
+
+## L36. A cleanup trap on TERM must exit, or `timeout` stops nothing
+
+`trap 'rm -rf "$TMP"' EXIT INT TERM` looks like hygiene. On SIGTERM bash runs the handler and then
+carries on with the next command: the script that `timeout` was asked to stop finishes its whole run,
+only later and without its temp directory. A caller that bounded the command (an agent told to wrap
+slow commands in `timeout`) believes the bound holds and waits anyway; an agent harness that moves a
+long command to the background leaves the agent alive « waiting on a shell » after its report.
+
+Keep the cleanup on EXIT and make the signals leave:
+
+    trap 'rm -rf "$TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
+
+`exit` inside the signal handler fires the EXIT trap, so the cleanup still runs exactly once. Prove it
+the cheap way: `timeout 8 your-script` must return 124 in about 8 seconds and leave no child behind.
+

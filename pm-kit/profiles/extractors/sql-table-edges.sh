@@ -88,7 +88,7 @@ done
 [ -f "$TABLES" ] || fail "known-tables list $TABLES not found (refusing to produce zero edges)"
 [ -z "$WRITERS" ] || [ -f "$WRITERS" ] || fail "writers file $WRITERS not found"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/sqledges.XXXXXX")" || exit 64
-trap 'rm -rf "$TMPD"' EXIT INT TERM
+trap 'rm -rf "$TMPD"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 
 # -- 1. the known names, ONCE: lower-cased, comments and blanks removed
 sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$TABLES" | tr '[:upper:]' '[:lower:]' | grep -v '^$' | sort -u > "$TMPD/names.txt"

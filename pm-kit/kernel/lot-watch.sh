@@ -703,7 +703,7 @@ command -v python3 >/dev/null 2>&1 || { echo "lot-watch: NOT MEASURED — python
 [ -n "$LW_REPO" ] || { echo "lot-watch: NOT MEASURED — repository root not found" >&2; exit 3; }
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/lot-watch.XXXXXX")" || { echo "lot-watch: no temp dir" >&2; exit 3; }
-trap 'rm -rf "$TMP" 2>/dev/null' EXIT INT TERM
+trap 'rm -rf "$TMP" 2>/dev/null' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 
 # _measure: python -> $TMP/report, $TMP/keys, $TMP/stat ...; the python rc is propagated (0 | 3)
 _measure() {
@@ -845,7 +845,7 @@ _cleanup() {
   for _p in $PIDS; do kill -KILL "$_p" 2>/dev/null; wait "$_p" 2>/dev/null; done
   rm -rf "$TMP" 2>/dev/null
 }
-trap '_cleanup' EXIT INT TERM
+trap '_cleanup' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 _fail=0
 _chk() { if [ "$2" = "$3" ]; then echo "  PASS $1"; else echo "  FAIL $1 (expected $2, got $3)"; _fail=$((_fail + 1)); fi; }
 _has() { grep -c "$2" "$1" 2>/dev/null | tr -d ' '; }

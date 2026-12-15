@@ -178,7 +178,7 @@ fi
 
 # mktemp -d: a predictable $TMPDIR/rails-index.$$ can be pre-created by someone else.
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/rails-index.XXXXXX")" || exit 3
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 
 # ── corpus list: the index, THEN every file PF_RAILS_EXTRA_CORPUS declares ───
 #    WHY THIS EXISTS (measured 2026-08-10). The miner read the index and ONLY
