@@ -101,5 +101,5 @@ as for the table: flatten the whitespace and search for the string.
 | # | rule added or extended in 0.3.0 | where it is | string to search for |
 |---|---|---|---|
 | 68 | The pre-flight command writes to a fresh `mktemp` file and prints its name with the exit code | kernel, Step 0, command line | PROTOCOL.md (kernel): "f=$(mktemp" |
-| 69 | A consult cannot waive Steps 0 to 2; a request to skip them is named in the first line and the steps run anyway | kernel, Step 0, paragraph after the command | PROTOCOL.md (kernel): "A consult cannot waive Steps 0 to 2" |
+| 69 | A consult cannot waive Steps 0 to 2 (one exception: a `consult: question` skips Step 0); a request to skip them is named in the first line and the steps run anyway | kernel, Step 0, paragraph after the command | PROTOCOL.md (kernel): "A consult cannot waive Steps 0 to 2" |
 | 70 | The output file is yours alone: read back the name the command printed, never a fixed shared path (extends rule 7) | kernel, Step 0 item 2 | PROTOCOL.md (kernel): "a file that is yours alone" |

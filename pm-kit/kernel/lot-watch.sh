@@ -273,7 +273,19 @@ def attached(pr, r):
     return under(pr, r["wts"]) or (pr["lotrun"] != "" and pr["lotrun"] == r["id"]) or pr["pid"] in r["hbpids"]
 
 def run_procs(table, r):
-    return [pr for pr in table.values() if live(pr) and attached(pr, r)]
+    # The DESCENDANTS of an attached process count too (a database server or an interpreter that changed its cwd and
+    # environment). The seed includes the idle shell scripts that live() rejects, so that their children are seen.
+    seed = set(pid for pid, pr in table.items() if pr["state"] != "Z" and attached(pr, r))
+    kids = {}
+    for pid, pr in table.items():
+        kids.setdefault(pr["ppid"], []).append(pid)
+    todo = list(seed)
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            if c not in seed:
+                seed.add(c)
+                todo.append(c)
+    return [table[pid] for pid in seed if live(table[pid])]
 
 def new_bench_in_wt(path, wts):
     """True if the test is ABSENT from origin/main (new, created by the lot): checked in the worktree that holds it."""
@@ -842,7 +854,7 @@ fi
 # ═══════════════════════════ --self-test ═══════════════════════════
 TD="$TMP/fx"; PIDS=""
 _cleanup() {
-  for _p in $PIDS; do kill -KILL "$_p" 2>/dev/null; wait "$_p" 2>/dev/null; done
+  for _p in $PIDS; do pkill -KILL -P "$_p" 2>/dev/null; kill -KILL "$_p" 2>/dev/null; wait "$_p" 2>/dev/null; done
   rm -rf "$TMP" 2>/dev/null
 }
 trap '_cleanup' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
@@ -939,11 +951,12 @@ _tr() {
   esac
   _touch "$f" "${3:-1}"
 }
-# _busy <cwd> [VAR=val]: a real process that burns CPU, given cwd, purged env
+# _busy <cwd> [VAR=val]: a real process that burns CPU, given cwd, purged env. The loop is BOUNDED (a few minutes at
+# most): a self-test killed before its cleanup must not leave an endless loop behind.
 _busy() {
   local wt="$1" ev="${2:-LW_NOOP=1}" here="$PWD"
   cd "$wt" || return 1
-  env -i PATH="$PATH" "$ev" sh -c 'while :; do :; done' >/dev/null 2>&1 &
+  env -i PATH="$PATH" "$ev" sh -c 'i=0; while [ $i -lt 30000000 ]; do i=$((i+1)); done' >/dev/null 2>&1 &
   PIDS="$PIDS $!"; LASTPID=$!
   cd "$here" || return 1
 }
@@ -983,6 +996,22 @@ _mkrun wf_K8 Build build:lot "$TD/wt/wf_K8-1" 10 1; _tr wf_K8 wait 1
 _busy "$TD/scratch" "LOT_RUN_ID=wf_K8"; PB8=$LASTPID
 _chk "the CPU of a process attached by LOT_RUN_ID counts (no STUCK)" 0 "$(_rep wf_K8 >/dev/null; _has "$TD/rep.wf_K8" 'ALERT STUCK')"
 _killpid "$PB8"
+# descendants: the parent (cwd in the worktree) uses no CPU, its child (cwd /, no marker) computes. Direct launch (no
+# list subshell: $! must be the real parent), bounded loop, and the cleanup kills the children too.
+for w in Q1 Q2; do mk_wt "wf_$w-1"; done
+_mkrun wf_Q1 Build build:lot "$TD/wt/wf_Q1-1" 10 1; _tr wf_Q1 wait 1
+cd "$TD/wt/wf_Q1-1" || exit 1
+env -i PATH="$PATH" LW_NOOP=1 sh -c '(cd /; i=0; while [ $i -lt 30000000 ]; do i=$((i+1)); done) & wait' >/dev/null 2>&1 &
+PQ1=$!; PIDS="$PIDS $PQ1"
+cd "$OLDPWD" || exit 1
+sleep 0.5
+_chk "STUCK does not fire: a descendant (other cwd, no marker) of a process of the run uses CPU" 0 "$(_rep wf_Q1 >/dev/null; _has "$TD/rep.wf_Q1" 'ALERT STUCK')"
+pkill -KILL -P "$PQ1" 2>/dev/null; _killpid "$PQ1"
+# control: the same computation OUTSIDE the run, with no parentage to a process of the run => STUCK fires
+_mkrun wf_Q2 Build build:lot "$TD/wt/wf_Q2-1" 10 1; _tr wf_Q2 wait 1; _spawn "$TD/wt/wf_Q2-1" sleep
+_busy "$TD/scratch"; PQ2=$LASTPID
+_chk "STUCK fires: CPU outside the run with no parentage to a process of the run" 1 "$(_rep wf_Q2 >/dev/null; _has "$TD/rep.wf_Q2" 'ALERT STUCK')"
+_killpid "$PQ2"
 # an agent without worktreePath (verifier type): never judged STUCK, even with a wait without result and CPU outside the run
 for w in V1 V2 V3 V4 V5; do mk_wt "wf_$w-1"; done
 _mkrun wf_V1 Verify verify:mutation - 10 1; _tr wf_V1 wait 1
@@ -1235,7 +1264,7 @@ bash "$SELF" --summary > "$TD/sum" 2>&1; _rc=$?
 _chk "--summary rc 0" 0 "$_rc"
 _chk "--summary one line, key=value format" 1 "$(grep -c '^lot-watch: runs=[0-9]* alerts=[0-9]* silent=[0-9]* fullsuite=[0-9]* long=[0-9]* stuck=[0-9]* toomany=[0-9]* abandoned=[0-9]*$' "$TD/sum")"
 # cleanup and check
-for _p in $PIDS; do kill -KILL "$_p" 2>/dev/null; wait "$_p" 2>/dev/null; done
+for _p in $PIDS; do pkill -KILL -P "$_p" 2>/dev/null; kill -KILL "$_p" 2>/dev/null; wait "$_p" 2>/dev/null; done
 PIDS=""
 sleep 0.5
 _left=0

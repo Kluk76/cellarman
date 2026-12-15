@@ -176,6 +176,11 @@ else
   run bash "$KITREL/kernel/lot-watch.sh" --self-test
   { [ "$RC" = 0 ] && has 'lot-watch --self-test: OK' && lacks 'FAIL '; }; check LOTW "lot-watch.sh --self-test: every signal fires and stays quiet on its polarity case, nothing is left behind (rc=$RC)" $?
 fi
+# ET: etat-court.sh builds a fake repository and proves each behaviour (claims by age, plan block, 2 KB bound, exit 3)
+run bash "$KITREL/etat-court.sh" --self-test
+{ [ "$RC" = 0 ] && has 'SELF-TEST OK' && lacks 'FAIL '; }; check ET "etat-court.sh --self-test: live claims by age, optional plan block, 2 KB bound, missing source => 3 (rc=$RC)" $?
+run bash "$KITREL/etat-court.sh" --bogus
+{ [ "$RC" = 64 ]; }; check ET "etat-court.sh: an unknown option is a usage error, exit 64 (rc=$RC)" $?
 run bash "$KITREL/kernel/pm-preflight.sh" --no-fetch --self-test
 { [ "$RC" = 0 ] && has 'pm-preflight --self-test: OK'; }; check HOST "pm-preflight --self-test: host section warns, never stops, kills nothing (rc=$RC)" $?
 [ "$RC" = 0 ] || grep -E 'FAIL|NOT RUN|NOT MEASURED' "$OUT" | sed 's/^/        /'   # name the failing case, not only the suite
@@ -634,11 +639,13 @@ run bash $LINT --dev a 'src/my file.php'
 { [ "$RC" = 2 ] && has 'src/my file.php — FROZEN lane' && lacks 'src/my — UNMAPPED' && lacks 'file.php — UNMAPPED'; }; check A18 "ownership-lint judges 'src/my file.php' as one path (rc=$RC)" $?
 printf 'x\n' > "src/my file.php"
 run env ACME_DEV=a bash bin/pm-preflight.sh --no-fetch; strip
-{ [ "$RC" = 2 ] && has 'STOP ownership' "$OUTT"; }; check A18 "pre-flight passes a dirty path with a space to the lint whole (rc=$RC)" $?
+{ lacks 'STOP ownership' "$OUTT"; }; check A18 "an untracked file that --paths does not name is not judged (rc=$RC)" $?
+run env ACME_DEV=a bash bin/pm-preflight.sh --no-fetch --paths "src/my file.php"; strip
+{ [ "$RC" = 2 ] && has 'STOP ownership' "$OUTT"; }; check A18 "pre-flight passes a named path with a space to the lint whole (rc=$RC)" $?
 rm -f "src/my file.php"
 mkdir -p newdir; printf 'x\n' > newdir/frozenx.php
-run env ACME_DEV=a bash bin/pm-preflight.sh --no-fetch; strip
-{ [ "$RC" = 2 ] && has 'STOP ownership' "$OUTT"; }; check A18 "a file inside an untracked directory is judged, not just 'newdir/' (rc=$RC)" $?
+run env ACME_DEV=a bash bin/pm-preflight.sh --no-fetch --paths newdir/frozenx.php; strip
+{ [ "$RC" = 2 ] && has 'STOP ownership' "$OUTT"; }; check A18 "a file inside an untracked directory, named by --paths, is judged whole (rc=$RC)" $?
 rm -rf newdir
 printf 'frozen * fiscal src/old.php\nfrozen * fiscal src/frozen?file.php\n' >> claude-brain/OWNERSHIP.map
 printf 'x\n' > src/old.php; printf 'y\n' > src/old2.php; commit_all "old"
@@ -1250,11 +1257,38 @@ run env QS_README="$SB/README.wrong-command" bash tests/quickstart.sh
 cd "$PROJ" 2>/dev/null || true
 
 ###############################################################################
+# T1 — timing: the `timing:` line, the TSV journal, --json, and untracked files out of the touched paths
+###############################################################################
+mk_proj t1 remote
+commit_all "t1"
+TLOG="$SB/timing-t1.tsv"; rm -f "$TLOG"
+run env PF_PREFLIGHT_TIMING_LOG="$TLOG" bash bin/pm-preflight.sh --no-fetch --paths claude-brain/pm-kit.conf; strip
+{ [ "$(grep -c '^timing: ' "$OUTT")" = 1 ] && grep -Eq '^timing: ([A-Za-z0-9/_-]+=[0-9]+\.[0-9]{3} ?){1,5}$' "$OUTT"; }; check T1.1 "the text output carries ONE timing: line, name=seconds, at most 5 entries" $?
+{ [ -s "$TLOG" ] && [ "$(awk -F'\t' 'NF==4 && $1 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+\.[0-9]+$/' "$TLOG" | wc -l | tr -d ' ')" = "$(wc -l < "$TLOG" | tr -d ' ')" ]; }; check T1.2 "every TSV line is epoch, HEAD, section, seconds" $?
+_l1=$(wc -l < "$TLOG" | tr -d ' ')
+run env PF_PREFLIGHT_TIMING_LOG="$TLOG" bash bin/pm-preflight.sh --no-fetch --paths claude-brain/pm-kit.conf
+{ [ "$(wc -l < "$TLOG" | tr -d ' ')" -gt "$_l1" ]; }; check T1.3 "a second pass APPENDS to the journal" $?
+_l2=$(wc -l < "$TLOG" | tr -d ' ')
+run env PF_PREFLIGHT_TIMING_LOG= bash bin/pm-preflight.sh --no-fetch --paths claude-brain/pm-kit.conf
+{ [ "$(wc -l < "$TLOG" | tr -d ' ')" = "$_l2" ]; }; check T1.4 "an empty PF_PREFLIGHT_TIMING_LOG writes nothing" $?
+run bash bin/pm-preflight.sh --no-fetch --json --paths claude-brain/pm-kit.conf
+{ has '"timing":\[{"section":"' && lacks 'timing: '; }; check T1.5 "--json carries timing[] (all sections), no text line" $?
+# untracked files: out of the touched population, unless a pathspec scopes the call or --paths names them
+mkdir -p junk && printf 'x\n' > junk/u1.txt && printf 'x\n' > junk/u2.txt
+TF=$(git ls-files | head -1) && printf 'm\n' >> "$TF"
+_fn=$(sed -n '/^_dirty_paths() {/,/^}/p' "$C/pm-kit/kernel/pm-preflight.sh")
+_dp=$(eval "$_fn"; _dirty_paths)
+{ [ "$_dp" = "$TF" ]; }; check T2.1 "bare _dirty_paths lists the modified tracked file and NOT the untracked ones (got: $(printf '%s' "$_dp" | tr '\n' ' '))" $?
+_dm=$(eval "$_fn"; _dirty_paths -- junk)
+{ printf '%s\n' "$_dm" | grep -qx 'junk/u1.txt'; }; check T2.2 "_dirty_paths scoped to a pathspec still sees untracked files (a new migration)" $?
+cd "$C" || exit 64
+
+###############################################################################
 # 16 — VERSION and CHANGELOG agree, and the changelog lists the behaviour changes
 ###############################################################################
 cd "$C" || exit 64
 V="$(tr -d ' \n' < VERSION)"
-{ [ "$V" = 0.5.6 ]; }; check 16 "VERSION is 0.5.6 (got '$V')" $?
+{ [ "$V" = 0.5.7 ]; }; check 16 "VERSION is 0.5.7 (got '$V')" $?
 { grep -q "^## \[$V\] - " CHANGELOG.md && ! grep -q '^## \[Unreleased\]' CHANGELOG.md; }; check 16 "CHANGELOG has a dated entry for the VERSION and no Unreleased section" $?
 for w in 'Exit code 3 means' 'past `PF_ARB_STOP_DAYS` are an ambient WARN' 'does not push unless asked' 'ambient' 'Solo mode' '--ambient-full' 'graph.sh' 'PF_GRAPH_ROWS_MAX'; do
   grep -qF -- "$w" CHANGELOG.md; check 16 "CHANGELOG 'Behaviour changes' mentions: $w" $?

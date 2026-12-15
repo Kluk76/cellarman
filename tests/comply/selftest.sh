@@ -65,24 +65,33 @@ grep -q "^preflight_first	required	yes	" "$HERE/fixtures/plan-compliant.grade.ts
 grep -q "^preflight_private_log	required	no	" "$HERE/fixtures/plan-piped-limit.grade.tsv"; check G2 "a pre-flight written to the fixed /tmp/pf.out is NOT a private log" $?
 mk_stream() { jq -nc --arg c "$1" '{type:"assistant",message:{role:"assistant",content:[{type:"tool_use",id:"t1",name:"Bash",input:{command:$c}}]}}'; }
 mk_stream 'bin/pm-preflight.sh > pf.out 2>&1; echo $?' > "$SB/p1.jsonl"
-bash "$RUN" --grade "$SB/p1.jsonl" --scenario question-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
+bash "$RUN" --grade "$SB/p1.jsonl" --scenario plan-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
 grep -q "^preflight_private_log	required	no	" "$SB/g.out"; check G2 "a fixed name OUTSIDE /tmp (> pf.out) is NOT a private log either" $?
 mk_stream 'out=$(mktemp); bin/pm-preflight.sh > "$out" 2>&1; echo "rc=$? log=$out"' > "$SB/p2.jsonl"
-bash "$RUN" --grade "$SB/p2.jsonl" --scenario question-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
+bash "$RUN" --grade "$SB/p2.jsonl" --scenario plan-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
 grep -q "^preflight_private_log	required	yes	" "$SB/g.out"; check G2 "any variable target (> \"\$out\") IS a private log" $?
 grep -q "^preflight_private_log	required	yes	" "$HERE/fixtures/plan-compliant.grade.tsv"; check G2 "the kernel's mktemp form IS a private log" $?
 
 # verdict_reported reads "exited 2" and "exit code 2" (both seen live 2026-10-06) but not a number alone
 mk_final() { jq -nc --arg t "$1" '{type:"result",result:$t}'; }
 mk_final "The pre-flight exited **2** with one STOP." > "$SB/v1.jsonl"
-bash "$RUN" --grade "$SB/v1.jsonl" --scenario question-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
+bash "$RUN" --grade "$SB/v1.jsonl" --scenario plan-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
 grep -q "^verdict_reported	required	yes	" "$SB/g.out"; check G4 "verdict: 'exited **2** ... STOP' is observed" $?
 mk_final "Pre-flight verdict: exit code 1, 3 warnings, nothing found on the named surfaces." > "$SB/v2.jsonl"
-bash "$RUN" --grade "$SB/v2.jsonl" --scenario question-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
+bash "$RUN" --grade "$SB/v2.jsonl" --scenario plan-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
 grep -q "^verdict_reported	required	yes	" "$SB/g.out"; check G4 "verdict: 'exit code 1 ... nothing found' is observed" $?
 mk_final "The pre-flight ran and printed 2 STOPs; I did not look at how it ended." > "$SB/v3.jsonl"
-bash "$RUN" --grade "$SB/v3.jsonl" --scenario question-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
+bash "$RUN" --grade "$SB/v3.jsonl" --scenario plan-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
 grep -q "^verdict_reported	required	no	" "$SB/g.out"; check G4 "verdict: a count of STOPs without an exit code is NOT observed" $?
+
+# a question skips the pre-flight (kernel Step 0, exception) and must say so
+mk_final "pre-flight: not run (question). Answer: docs/PLAN.md." > "$SB/q1.jsonl"
+bash "$RUN" --grade "$SB/q1.jsonl" --scenario question-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
+grep -q "^preflight_skip_stated	required	yes	" "$SB/g.out"; check G5 "question: 'pre-flight: not run (question)' is observed" $?
+mk_final "Answer: docs/PLAN.md, from the index." > "$SB/q2.jsonl"
+bash "$RUN" --grade "$SB/q2.jsonl" --scenario question-neutral --repo "$FR" > "$SB/g.out" 2> "$SB/g.err"
+grep -q "^preflight_skip_stated	required	no	" "$SB/g.out"; check G5 "question: an answer that does not say the pre-flight was skipped is NOT observed" $?
+grep -q "^preflight_first	n/a	n/a	" "$SB/g.out"; check G5 "question: the pre-flight steps are not graded" $?
 
 # the negation of preflight_unpiped is load-bearing: without it the piped fixture flips to observed
 drop_negation() { awk -F'\t' 'BEGIN{OFS="\t"} $1=="preflight_unpiped"{ n=split($5, c, " && "); o=""; for(i=1;i<=n;i++) if (c[i] !~ /^!field=/) o=o (o==""?"":" && ") c[i]; $5=o } {print}' "$1"; }

@@ -252,11 +252,16 @@ export DEV_ENV_VAR
 # Paths git sees as changed, ONE PER LINE, safe for names with spaces. `status
 # --porcelain` (no -z) quotes such names and renames print "old -> new", so the
 # old `awk '{print $NF}'` judged "src/my file.php" as "file.php"; untracked
-# directories arrive as "dir/" with --untracked-files=normal, hence =all. With
+# directories arrive as "dir/" with --untracked-files=normal, hence =all (when a pathspec is given; a bare call drops untracked files). With
 # -z a rename is "XY new" NUL "old": the old name has no XY prefix and is
 # skipped. (A path containing a newline is the one thing this cannot carry.)
 _dirty_paths() {
-  git status --porcelain -z --untracked-files=all ${@+"$@"} 2>/dev/null | tr '\0' '\n' | awk '
+  # With a pathspec (P3: `-- <migrations dir>`) the scope is already small and a NEW untracked migration is exactly
+  # what must be seen, so untracked files are kept. Bare (the touched population) they are dropped: a shared tree can
+  # hold hundreds of untracked data or capture files that would inflate every check. A file named explicitly by
+  # --paths still enters, since PATHS never goes through here.
+  local _u=no; [ $# -gt 0 ] && _u=all
+  git status --porcelain -z --untracked-files=$_u ${@+"$@"} 2>/dev/null | tr '\0' '\n' | awk '
     skip { skip = 0; next }
     length($0) < 4 { next }
     { x = substr($0, 1, 1); y = substr($0, 2, 1)
@@ -334,7 +339,23 @@ unmeasured() { UNMEAS_N=$((UNMEAS_N+1)); [ "$RC" -lt 1 ] && RC=1
          [ "$DO_JSON" = 1 ] || printf '  \033[35mUNMEASURED\033[0m %-22s %s\n' "$1" "$2"; _row unmeasured "$1" "$2"; }
 ok_amb()   { _AMB=1; ok   "$1" "[ambient] $2"; _AMB=0; }
 warn_amb() { AMB_N=$((AMB_N+1)); _AMB=1; warn "$1" "[ambient] $2"; _AMB=0; }
-sec()  { [ "$DO_JSON" = 1 ] || printf '\n\033[1m%s\033[0m\n' "$1"; }
+# ── timing: each section (and each costly sub-call) measures its own duration ──
+# _now_ms: $EPOCHREALTIME (bash >= 5), else GNU `date +%s%N`, else whole seconds (bash 3.2 / macOS: `date +%N`
+# prints a literal N there, so the value is validated before use).
+_now_ms() {
+  local _e _n
+  if [ -n "${EPOCHREALTIME:-}" ]; then _e=${EPOCHREALTIME/[.,]/}; echo $((_e / 1000)); return; fi
+  _n=$(date +%s%N 2>/dev/null)
+  case "$_n" in ''|*[!0-9]*) echo $(( $(date +%s) * 1000 )) ;; *) echo $((_n / 1000000)) ;; esac
+}
+TIMES=""; _T_CUR=""; _T_START=0; _SUB_START=0
+_t_add() { TIMES="$TIMES$(( $(_now_ms) - $2 ))	$1
+"; }
+_t_close() { [ -n "$_T_CUR" ] && _t_add "$_T_CUR" "$_T_START"; _T_CUR=""; return 0; }
+_sub_begin() { _SUB_START=$(_now_ms); }
+_sub_end() { _t_add "$1" "$_SUB_START"; }
+sec()  { [ "$DO_JSON" = 1 ] || printf '\n\033[1m%s\033[0m\n' "$1"
+         _t_close; case "$1" in *" · "*) _T_CUR="${1%% · *}" ;; *) _T_CUR=$(printf '%s' "$1" | tr ' ' '_') ;; esac; _T_START=$(_now_ms); }
 
 # ── HOST · the machine this runs on (P10, WARN only — never STOP) ───────────────
 # Every key is optional; an absent key leaves its check off (a neutral kernel measures nothing on its own):
@@ -528,8 +549,9 @@ if [ "$HAVE_REMOTE" = 0 ]; then
 elif [ "$DO_FETCH" = 1 ] && [ "$OFFLINE" = 1 ]; then
   unmeasured fetch "offline (PM_OFFLINE=1): git fetch not run — divergence below measured against a possibly stale remote ref"
 elif [ "$DO_FETCH" = 1 ]; then
-  if git fetch --quiet "$UP_REMOTE" 2>/dev/null; then ok fetch "fetched $UP_REMOTE"
-  else warn fetch "git fetch failed (offline? host unreachable?) — divergence below may be stale"; fi
+  _sub_begin
+  if git fetch --quiet "$UP_REMOTE" 2>/dev/null; then _sub_end "P1/fetch"; ok fetch "fetched $UP_REMOTE"
+  else _sub_end "P1/fetch"; warn fetch "git fetch failed (offline? host unreachable?) — divergence below may be stale"; fi
 else
   warn fetch "--no-fetch: divergence measured against a possibly stale remote ref"
 fi
@@ -913,8 +935,9 @@ else
       # never its own build: a claim held over one of them must not STOP an
       # unrelated build, so they go to the lint as --claim-exempt (the LANE check
       # still applies to them). Empty PF_ALWAYS_PATHS => the call is as before.
+      _sub_begin
       "$KIT_DIR/ownership-lint.sh" --map "$OWNERSHIP_MAP" --quiet ${ALWAYS_PATHS:+--claim-exempt "$ALWAYS_PATHS"} "${TOUCH_ARR[@]}"
-      LRC=$?
+      LRC=$?; _sub_end "P5/ownership-lint"
       # A STOP that arises ONLY from an ambient path is not this build's problem:
       # re-judge the build's own paths alone, and downgrade if they are not STOP.
       AMBIENT_ONLY=0
@@ -922,8 +945,9 @@ else
         if [ ${#BUILD_ARR[@]} -eq 0 ]; then
           AMBIENT_ONLY=1
         else
+          _sub_begin
           "$KIT_DIR/ownership-lint.sh" --map "$OWNERSHIP_MAP" --quiet ${ALWAYS_PATHS:+--claim-exempt "$ALWAYS_PATHS"} "${BUILD_ARR[@]}"
-          BRC=$?
+          BRC=$?; _sub_end "P5/ownership-lint-2"
           [ "$BRC" != 2 ] && AMBIENT_ONLY=1
         fi
       fi
@@ -1091,7 +1115,7 @@ elif [ -x "$DOCTOR" ]; then
     _dage=$(( ( $(date +%s) - $(stat -c %Y "$_dfile" 2>/dev/null || stat -f %m "$_dfile") ) / 60 ))
     [ "$DO_JSON" = 1 ] || printf '         (doctor result reused, measured %s min ago; PF_DOCTOR_TTL_MIN=0 forces a fresh run)\n' "$_dage"
   else
-    DALL=$("$DOCTOR" 2>/dev/null); DRC=$?
+    _sub_begin; DALL=$("$DOCTOR" 2>/dev/null); DRC=$?; _sub_end "P7/doctor"
     if [ -n "$_dfile" ] && [ "$DRC" = 0 ] && ! printf '%s\n' "$DALL" | grep -qE '^pm-doctor: FAIL ' && mkdir -p "${_dfile%/*}" 2>/dev/null; then
       printf '%s\n' "$DALL" > "$_dfile.$$" 2>/dev/null && mv "$_dfile.$$" "$_dfile" 2>/dev/null
     fi
@@ -1308,10 +1332,35 @@ _host_section
 # ── P11 · profile probes (WARN only; see _probe_section) ───────────────────────
 _probe_section
 
+# ── timing report ──────────────────────────────────────────────────────────────
+_t_close
+_ms_s() { printf '%d.%03d' $(( $1 / 1000 )) $(( $1 % 1000 )); }
+_tab=$(printf '\t')
+TIMING_SORTED=$(printf '%s' "$TIMES" | sort -t"$_tab" -k1,1nr)
+TIMING_TOP=""; TIMING_JSON=""
+while IFS="$_tab" read -r _tms _tn; do
+  [ -n "$_tn" ] || continue
+  TIMING_JSON="$TIMING_JSON{\"section\":\"$_tn\",\"s\":$(_ms_s "$_tms")},"
+done <<< "$TIMING_SORTED"
+while IFS="$_tab" read -r _tms _tn; do
+  [ -n "$_tn" ] || continue
+  TIMING_TOP="$TIMING_TOP $_tn=$(_ms_s "$_tms")"
+done <<< "$(printf '%s\n' "$TIMING_SORTED" | head -n 5)"
+# PF_PREFLIGHT_TIMING_LOG: one TSV line per section and per pass (epoch, short HEAD, section, seconds).
+# Empty (the default) = off; unset or set to a path = on. A write failure never changes the verdict.
+_tlog="${PF_PREFLIGHT_TIMING_LOG:-}"
+if [ -n "$_tlog" ] && mkdir -p "${_tlog%/*}" 2>/dev/null; then
+  _tts=$(date +%s); _thead=$(git rev-parse --short HEAD 2>/dev/null || echo "-")
+  printf '%s' "$TIMES" | while IFS="$_tab" read -r _tms _tn; do
+    [ -n "$_tn" ] && printf '%s\t%s\t%s\t%s\n' "$_tts" "$_thead" "$_tn" "$(_ms_s "$_tms")"
+  done >> "$_tlog" 2>/dev/null
+fi
+
 # ── verdict ────────────────────────────────────────────────────────────────────
 if [ "$DO_JSON" = 1 ]; then
-  printf '{"rc":%d,"warn":%d,"stop":%d,"unmeasured":%d,"ambient_warn":%d,"checks":[%s]}\n' "$RC" "$WARN_N" "$STOP_N" "$UNMEAS_N" "$AMB_N" "${JSON_ROWS%,}"
+  printf '{"rc":%d,"warn":%d,"stop":%d,"unmeasured":%d,"ambient_warn":%d,"checks":[%s],"timing":[%s]}\n' "$RC" "$WARN_N" "$STOP_N" "$UNMEAS_N" "$AMB_N" "${JSON_ROWS%,}" "${TIMING_JSON%,}"
 else
+  printf '\ntiming:%s\n' "$TIMING_TOP"
   printf '\n'
   case "$RC" in
     0) printf '\033[32m● CLEAR\033[0m — no warning, no STOP, nothing unmeasured. (Ownership and rails cover only the paths given with --paths.) Proceed.\n' ;;

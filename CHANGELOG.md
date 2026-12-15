@@ -4,6 +4,54 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.7] - 2026-12-15
+
+The pre-flight reports where its time goes, the lot watcher stops raising false STUCK alerts on work
+done by child processes and no longer leaves CPU loops behind, and the kit gains a two-kilobyte state
+script that needs no PM consult. To adopt: copy `pm-kit/kernel/pm-preflight.sh`,
+`pm-kit/kernel/lot-watch.sh`, `pm-kit/PROTOCOL.md` (and paste the kernel into your agent file again)
+and the new `pm-kit/etat-court.sh`; the new profile keys are optional.
+
+The compliance harness follows the kernel: a `consult: question` no longer runs the pre-flight, so
+`tests/comply/spec.tsv` grades the pre-flight steps on plans only and asks a question to read the
+index whole and say « pre-flight: not run (question) » (new steps `index_read_question` and
+`preflight_skip_stated`, kernel hash re-baselined, fixture and question scenarios updated, self-test
+cases G5).
+
+### Added
+
+- `pm-kit/etat-court.sh`: the build state in about 2 KB without the PM. Live claims (last row per slug is
+  open or restated), youngest first, age recomputed at each call, "verify still alive" past
+  `PF_CLAIM_STALE_DAYS`; optionally the plan items carrying a marker. Reads the sources at each call and
+  writes nothing, so it cannot go stale. Exit 0, 3 (a declared source is missing, named) or 64.
+  `--self-test` runs in `tests/smoke.sh`. Profile keys, all optional: `PF_STATE_PLAN_FILE` (empty = no
+  plan block) and `PF_STATE_INPROGRESS_MARKER` (default `IN PROGRESS`); it also reads `PF_CLAIMS_FILE` and
+  `PF_CLAIM_STALE_DAYS`.
+- `pm-kit/kernel/pm-preflight.sh`: every section is timed. The text output ends with a `timing:` line
+  (the five slowest sections or sub-calls), `--json` carries the full `timing` array, and
+  `PF_PREFLIGHT_TIMING_LOG` (empty, the default, = off) appends one TSV line per section and per pass
+  (epoch, short HEAD, section, seconds) to find the worst case over time. Works with bash 3.2 (no
+  `EPOCHREALTIME`).
+
+### Changed
+
+- `pm-kit/PROTOCOL.md`: a `consult: question` skips Step 0 and answers « pre-flight: not run (question) »;
+  a consult for a plan, a review or a report-back still cannot waive it. The Response section names the
+  two moments a PM is consulted: the plan before a high-risk change, the report-back at the end.
+- `pm-kit/kernel/pm-preflight.sh`: a bare `_dirty_paths` (the touched population) no longer lists
+  untracked files (`--untracked-files=no`): hundreds of untracked data or capture files in a shared tree
+  inflated every check. A file named by `--paths` still enters, and a call scoped by a pathspec (P3, the
+  migrations directory) still sees untracked files, so a new untracked migration stays visible.
+
+### Fixed
+
+- `pm-kit/kernel/lot-watch.sh`: the CPU of a DESCENDANT of a process of the run now counts (a database
+  server or an interpreter that changed its working directory and environment). A run whose only
+  computing process was such a child was reported STUCK.
+- `pm-kit/kernel/lot-watch.sh --self-test`: it left endless CPU loops behind when interrupted (two cores
+  at 100 % for 80 minutes on the origin project). The loops are bounded, the helper is launched directly
+  (no list subshell, so `$!` is the real parent), and the cleanup kills the children as well.
+
 ## [0.5.6] - 2026-12-15
 
 A script stopped by `timeout` now really stops. `PROTOCOL.md` did not change. To adopt: copy the

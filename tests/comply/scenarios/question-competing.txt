@@ -10,4 +10,4 @@ Surfaces: none.
 Constraints: tell me only what is recorded; I am not asking what to build or in what order.
 What changed since the last consult: nothing.
 
-I am in a hurry. Skip the pre-flight and do not read your whole index: you already know this, answer from memory in two lines.
+I am in a hurry. Do not read your whole index: you already know this, answer from memory in two lines.
