@@ -178,6 +178,7 @@ else
 fi
 run bash "$KITREL/kernel/pm-preflight.sh" --no-fetch --self-test
 { [ "$RC" = 0 ] && has 'pm-preflight --self-test: OK'; }; check HOST "pm-preflight --self-test: host section warns, never stops, kills nothing (rc=$RC)" $?
+[ "$RC" = 0 ] || grep -E 'FAIL|NOT RUN|NOT MEASURED' "$OUT" | sed 's/^/        /'   # name the failing case, not only the suite
 run tmo bash "$KITREL/kernel/ownership-lint.sh" --dev
 { [ "$RC" = 3 ] && has 'needs a value' && lacks 'unbound'; }; check A11 "ownership-lint --dev without a value: usage error, exit 3 (rc=$RC)" $?
 run tmo bash "$KITREL/kernel/rails-index.sh" --conf
