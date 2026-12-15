@@ -466,7 +466,7 @@ EOF
 if [ "$SELFTEST" = 1 ]; then
   _tag="hpreflight$$x$RANDOM"; _tf=0; _td="$(mktemp -d "${TMPDIR:-/tmp}/pm-preflight-st.XXXXXX")" || exit 3
   _tclean() { for _p in $(ps -axo pid=,args= 2>/dev/null | awk -v t="$_tag" -v me="$$" '$1 != me && $2 !~ /awk$/ && index($0, t) { print $1 }'); do kill -KILL "$_p" 2>/dev/null; done; rm -rf "$_td"; }
-  trap _tclean EXIT INT TERM
+  trap _tclean EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
   bash -c "exec -a ${_tag}-child sleep 300" & _tch=$!
   if command -v setsid >/dev/null 2>&1; then ( setsid bash -c "exec -a ${_tag}-orphan sleep 300" >/dev/null 2>&1 & ); else ( nohup bash -c "exec -a ${_tag}-orphan sleep 300" >/dev/null 2>&1 & ); fi
   sleep 3
@@ -614,7 +614,7 @@ fi
 # mktemp -d: a predictable $TMPDIR/pmpf.$$ can be pre-created by someone else. It is made
 # here because this check is its first user, and removed on exit.
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/pmpf.XXXXXX")" || exit 3
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 : "${AGENT_GUARDS:=${PF_AGENT_GUARDS:-}}"
 : "${AGENT_GUARD_SETTINGS:=${PF_AGENT_GUARD_SETTINGS:-.claude/settings.json}}"
 if [ -n "$AGENT_GUARDS" ]; then

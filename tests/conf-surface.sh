@@ -46,7 +46,7 @@ done
 [ -d "$KIT/pm-kit/kernel" ] || { echo "conf-surface: NOT RUN — no kit at $KIT" >&2; exit 3; }
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/conf-surface.XXXXXX")" || exit 3
-trap 'rm -rf "$T"' EXIT INT TERM
+trap 'rm -rf "$T"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 
 # code_of <file>...: the files' code, comment-only lines removed.
 code_of() {

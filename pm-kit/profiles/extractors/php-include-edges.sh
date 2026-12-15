@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
 done
 [ -s "$GRAPH_FILES" ] || exit 0
 SCAN_LIST="$(mktemp "${TMPDIR:-/tmp}/php-include-edges.XXXXXX")" || exit 64
-trap 'rm -f "$SCAN_LIST"' EXIT INT TERM
+trap 'rm -f "$SCAN_LIST"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 grep -E -- "$FILES_RE" "$GRAPH_FILES" > "$SCAN_LIST" || true
 [ -s "$SCAN_LIST" ] || { echo "php-include-edges: 0 input file(s) match $FILES_RE" >&2; exit 0; }
 

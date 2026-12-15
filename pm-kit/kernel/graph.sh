@@ -132,7 +132,7 @@ cd "$REPO_ROOT" || die "cannot cd $REPO_ROOT"
 case "$EDGE_OUT_REL" in /*) EDGES="$EDGE_OUT_REL" ;; *) EDGES="$REPO_ROOT/$EDGE_OUT_REL" ;; esac
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/graph.XXXXXX")" || exit 64
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 
 # list_inputs <outfile> <z|n> : tracked files matching PF_EDGE_INPUTS (z = NUL-separated)
 list_inputs() {

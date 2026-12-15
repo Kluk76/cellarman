@@ -98,7 +98,7 @@ for t in pm-kit/PROTOCOL.md pm-kit/doctor.sh profiles/example.conf pm-kit.conf.e
 done
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/pm-init.XXXXXX")" || die "cannot create a temp dir"
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 
 # rename <file>: the template with acme -> name, ACME -> NAME (upper-cased).
 rename() { sed "s/ACME/${UPPER}/g; s/acme/${NAME}/g" "$1"; }

@@ -54,7 +54,7 @@ KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 TMP=""
 cleanup() { [ -n "$TMP" ] && rm -rf "$TMP" 2>/dev/null; return 0; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/lint-claims-session.XXXXXX")" || { echo "lint-claims-session: cannot create a temp dir" >&2; exit 3; }
 
 LIVE_STATES="open restated"

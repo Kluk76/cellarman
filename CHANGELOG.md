@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.6] - 2026-12-15
+
+A script stopped by `timeout` now really stops. `PROTOCOL.md` did not change. To adopt: copy the
+files listed below; in your own scripts, replace `trap '<cleanup>' EXIT INT TERM` with the form
+given in `pm-kit/LESSONS.md` L36.
+
+### Fixed
+
+- `trap '<cleanup>' EXIT INT TERM` ran the cleanup on SIGTERM and then RESUMED the script, so
+  `timeout N pm-preflight.sh` never stopped it (measured: 786 s under `timeout 500`). An agent's shell
+  tool then moved the command to the background and the agent stayed « waiting on a shell ». Cleanup
+  stays on EXIT; TERM and INT now exit 143 / 130, which fires EXIT. Fixed in
+  `pm-kit/kernel/{pm-preflight,graph,host-sweep,lot-watch,rails-index}.sh`, `pm-kit/init.sh`,
+  `pm-kit/lint-claims-session.sh`, `pm-kit/profiles/extractors/{php-include,sql-table}-edges.sh` and
+  `tests/conf-surface.sh`.
+
 ## [0.5.5] - 2026-12-15
 
 The pre-flight is several times faster with identical verdicts, and the example lot workflow no

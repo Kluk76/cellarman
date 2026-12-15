@@ -61,7 +61,7 @@ if [ "$SELFTEST" = 1 ]; then
       case "$_p" in ''|*[!0-9]*) ;; *) kill -KILL "$_p" 2>/dev/null ;; esac
     done
   }
-  trap '_tcleanup; rm -rf "${TD:-}" 2>/dev/null' EXIT INT TERM
+  trap '_tcleanup; rm -rf "${TD:-}" 2>/dev/null' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
   TD="$(mktemp -d "${TMPDIR:-/tmp}/host-sweep-test.XXXXXX")" || { echo "host-sweep --self-test: no temp dir — NOT MEASURED" >&2; exit 3; }
   _fail=0
   _chk() { if [ "$2" = "$3" ]; then echo "  PASS $1"; else echo "  FAIL $1 (expected $2, got $3)"; _fail=$((_fail + 1)); fi; }
@@ -129,7 +129,7 @@ case "$MAX_AGE_S" in ''|*[!0-9]*) echo "host-sweep: bad age limit '$MAX_AGE_S'" 
 
 GRACE="${PF_HOST_PROC_SPARE_GRACE_S:-120}"; case "$GRACE" in ''|*[!0-9]*) GRACE=120 ;; esac
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/host-sweep.XXXXXX")" || { echo "host-sweep: no temp dir — NOT MEASURED" >&2; exit 3; }
-trap 'rm -rf "$TMP" 2>/dev/null' EXIT INT TERM
+trap 'rm -rf "$TMP" 2>/dev/null' EXIT; trap 'exit 143' TERM; trap 'exit 130' INT
 
 # One snapshot of the process table. etime is `[[dd-]hh:]mm:ss`, parsed here (no `etimes` on macOS).
 # Orphan = parent is PID 1, or a reaper that adopts orphans in PID 1's place (init, systemd, launchd: under WSL or
