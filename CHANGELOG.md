@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.8] - 2026-12-16
+
+The example lot no longer runs any full suite of a test that embeds its own mutants: it returns the list
+of those it touched, to be played outside the lot. No kernel change. To adopt: take the changes of
+`skeleton/workflow-lot.example.js` into your own `lot.js`, and give yourself a queue for the full suites.
+
+### Changed
+
+- `skeleton/workflow-lot.example.js`: every step stays in fast mode (real code, plus the mutants the lot
+  touches). The mutation verifier and the re-check no longer run a full suite. The result carries
+  `full_suite_queue` (embedding tests touched, without duplicates), and `recheck.full_suite_green` becomes
+  `recheck.no_regression` (the lot's tests in fast mode, compared with origin/main).
+- `profiles/example.conf`: `PF_LOT_FULLSUITE_ALLOWED_LABELS` may be emptied when no lot runs a full suite.
+
+### Added
+
+- `pm-kit/LESSONS.md`, L39 "Full suites leave the lot": the measurement, the queue (before a deploy and at
+  night), the guard needed in every language of the test base, and the bare `PATH` of a night service.
+  L24 and the risk levels of L33 point to it.
+
 ## [0.5.7] - 2026-12-15
 
 The pre-flight reports where its time goes, the lot watcher stops raising false STUCK alerts on work

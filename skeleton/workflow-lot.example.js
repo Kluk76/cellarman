@@ -15,7 +15,7 @@
 //   6. ONE bounded fix round, started ONLY by a blocking defect in the code (the other findings
 //      are returned as `to_triage`): a Sonnet agent fixes the confirmed findings in the SAME
 //      worktree, then a read-only agent re-applies each original mutation (it must now
-//      go red) and runs the full test suite once on the final code. Never a second round;
+//      go red) and re-runs the lot's tests in fast mode. Never a second round;
 //      what is left comes back as needs_fixes. The workflow STOPS before any commit.
 //
 // FINDINGS ARE TYPED (kind = mutation | lecture | decision). A finding about BEHAVIOUR is a
@@ -35,10 +35,10 @@
 // minutes). Measured on the origin project: one lot of 134 changed lines ran that full suite
 // 5 times (builder twice, mutation verifier, fix agent, re-check) = 3.5 hours. Cut the
 // DUPLICATE runs, never the verification: every step runs in FAST mode (real code only, plus
-// the mutants the lot touches); the FULL suite runs once on the final code, in the mutation
-// verifier, and once more in the re-check only if a fix round happened (2 at most). It is
-// reserved to those two steps by an opt-in switch (BENCH_FULL_SUITE=1 here): your embedding
-// tests refuse to run unfiltered without it, so the builder and the fix agent cannot replay it.
+// the mutants the lot touches). NO STEP runs a FULL suite: the lot returns `full_suite_queue`, the
+// embedding tests it touched, and the orchestrator plays them OUTSIDE the lot, one at a time: the
+// touched ones before a deploy, the others at night (LESSONS L39). Your embedding tests refuse to
+// run unfiltered without an opt-in switch (BENCH_FULL_SUITE=1 here), reserved to that queue.
 // Every test goes through ONE wrapper (TEST_WRAPPER) that bounds it in time, reads its exit
 // code, caches the result by tree hash and takes a global lock. lot-watch.sh (pm-kit/kernel)
 // reads LOT_RUN_ID from the processes' environment to attach them to their run.
@@ -63,9 +63,9 @@ export const meta = {
   phases: [
     { title: 'Triage', detail: 'args.decision from the orchestrator (no agent), else the five-question grid -> solo / mutation / full' },
     { title: 'Build', detail: 'isolated worktree, tests in fast mode (never the full suite), project linters and pre-commit hook, no commit', model: 'sonnet' },
-    { title: 'Verify', detail: 'mutation always, tests in fast mode, plus the full suite once on the candidate; one merged reviewer for every non-solo decision' },
+    { title: 'Verify', detail: 'mutation always, tests in fast mode (never the full suite); one merged reviewer for every non-solo decision' },
     { title: 'Synthesis', detail: 're-checked findings as structured data, verdict, what the builder missed' },
-    { title: 'Fix', detail: 'one bounded Sonnet round in the same worktree, then mutation re-check and the full suite once on the final code', model: 'sonnet' },
+    { title: 'Fix', detail: 'one bounded Sonnet round in the same worktree, then mutation re-check, tests in fast mode; full_suite_queue returned', model: 'sonnet' },
   ],
 }
 
@@ -91,13 +91,13 @@ function budgetFor(runId) {
   const rid = runId ? runId : RUNID_SHELL
   return `TEST BUDGET (applies to every step; cut duplicate runs, never the verification):
 - A test that EMBEDS its own mutants (its code loops over mutated copies and reruns itself for each) is a "full suite": it reruns the whole test once per mutant (100+ runs, 25-60 minutes). Read its header to find its two switches: a child mode (the real code alone, no mutants: seconds) and a mutant filter (only the named mutants).
-- FAST MODE (the default at every step) = the test in child mode on the candidate, plus ONLY the mutants the lot adds or whose mutation target (the "needle", the text a mutant rewrites) sits on a line the lot changed (use the filter). Before running, grep that the needle of every existing mutant aimed at a file of the lot is still present verbatim in the candidate: a vanished needle makes the full suite fail, so catch it here in seconds.
+- FAST MODE (the default at every step) = the test in child mode on the candidate, plus ONLY the mutants the lot adds or whose mutation target (the "needle", the text a mutant rewrites) sits on a line the lot changed (use the filter). Before running, grep that the needle of every existing mutant aimed at a file of the lot is still present verbatim in the candidate: a vanished needle makes the full suite fail later, in the queue, so catch it here in seconds.
 - MANDATORY WRAPPER: \`export LOT_RUN_ID=${rid}\` once (so the watcher attaches your processes to this run), then launch every test through \`${TEST_WRAPPER} run -- <cmd>\` (bounded, rc of the test, 124 = timeout) or, for a long test, \`${TEST_WRAPPER} start -- <cmd>\` then \`${TEST_WRAPPER} wait <id> --max 540\` (rc 75 = still running and healthy: call wait again; 124 = STUCK: a finding, do NOT loop). A test that talks to a really SHARED service adds the wrapper's shared switch and runs alone. For the baseline use the tree hash of origin/main so the cache applies.
 - No home-made nohup/setsid, no hand-written wait loop (until ... sleep), no Monitor on a test: the wrapper carries the lock, the hard timeout, the heartbeat and the bounded wait.
-- FULL SUITE = only at the step charged with it (stated below), ONCE, on the final code of that step, through start then wait (never two heavy suites in parallel). The "never twice on an unchanged tree" rule is MECHANICAL: the wrapper cache (key = git write-tree + command) returns the result already measured; do NOT add a no-cache switch "to be sure".
-- Neighbour tests (outside the lot): fast mode once; full only if their mutants target a file of the lot.
+- NO FULL SUITE in a lot, at any step. List the embedding tests the lot touched, or gave new mutants to, in full_suite_queue: the orchestrator plays them outside the lot. The "never twice on an unchanged tree" rule is MECHANICAL: the wrapper cache (key = git write-tree + command) returns the result already measured; do NOT add a no-cache switch "to be sure".
+- Neighbour tests (outside the lot): fast mode once; if their mutants target a file of the lot, add them to full_suite_queue.
 - A test without embedded mutants is fast: run it normally.
-- A test that embeds mutants and is launched without child mode or filter, and without BENCH_FULL_SUITE=1, refuses in about a second (rc 2): that is intended, switch to fast mode. BENCH_FULL_SUITE=1 is for the mutation verifier and the re-check ONLY.
+- A test that embeds mutants and is launched without child mode or filter, and without BENCH_FULL_SUITE=1, refuses in about a second (rc 2): that is intended, switch to fast mode. BENCH_FULL_SUITE=1 is for the orchestrator's queue ONLY, never for an agent of the lot.
 - Embedded mutants are launched through the project's shared parallel launcher, never by a hand-written loop that runs them one by one.`
 }
 const BUDGET = budgetFor(null)
@@ -240,6 +240,12 @@ function fixIntegrity(fix, recheck, buildStaged) {
   return problems
 }
 
+// Tests with embedded mutants touched by the lot, as reported by every agent, without duplicates.
+function fullSuiteQueue(r) {
+  const lists = [r.build, r.recheck, ...(Array.isArray(r.reviews) ? r.reviews : [])].map(x => x && Array.isArray(x.full_suite_queue) ? x.full_suite_queue : [])
+  return [...new Set(lists.flat().map(x => String(x).trim()).filter(Boolean))]
+}
+
 // LIGHT result: at most a few findings, one line each; the detail of every agent stays in the run journal.
 function lightResult(r) {
   const confirmed = r.synthesis && Array.isArray(r.synthesis.confirmed) ? r.synthesis.confirmed : []
@@ -251,6 +257,7 @@ function lightResult(r) {
     to_triage: (Array.isArray(r.minor) ? r.minor : []).map(f => oneLine(`${f.severity} ${f.file}${Number.isInteger(f.line) ? ':' + f.line : ''} - ${f.claim}`, 200)),
     findings: confirmed.map(f => oneLine(`${f.severity} ${f.file}${Number.isInteger(f.line) ? ':' + f.line : ''} - ${f.claim}`, 200)),
   }
+  out.full_suite_queue = fullSuiteQueue(r)
   if (r.fix) {
     out.fixed = (r.fix.fixed || []).map(x => oneLine(`${x.file} - ${x.claim}`, 200))
     out.not_fixed = (r.fix.not_fixed || []).map(x => oneLine(`${x.claim} - ${x.why}`, 200))
@@ -259,7 +266,7 @@ function lightResult(r) {
     const checks = Array.isArray(r.recheck.checks) ? r.recheck.checks : []
     out.recheck = {
       checks_ok: `${checks.filter(checkOk).length}/${checks.length}`,
-      full_suite_green: r.recheck.full_suite_green,
+      no_regression: r.recheck.no_regression,
       regressions: (r.recheck.regressions || []).map(x => oneLine(x, 200)),
     }
   }
@@ -296,14 +303,14 @@ Hard constraints:
 - Every exit code is read OUTSIDE a pipe: cmd > file 2>&1; echo "rc=$?", then read the file.
 - Re-measure line numbers in YOUR worktree before editing.
 - If the plan asks for a test: run it against the origin/main version first (git show origin/main:<file> into your scratch directory; copy the whole folder if the file has relative imports); it must FAIL where the defect exists. Then run it against your candidate; it must pass.
-- You NEVER run the full suite of a test that embeds mutants: the mutation verifier runs it once. If the plan asks you to ADD mutants to a test, run them with the filter (fast mode).
+- You NEVER run the full suite of a test that embeds mutants: list it in full_suite_queue. If the plan asks you to ADD mutants to a test, run them with the filter (fast mode).
 ${BUDGET}
 - AFTER your LAST edit, and not before: run the project's linters on every file you touched, stage the exact files (git add <files>, never a blanket add), then run the project's pre-commit hook and read its exit code. If you touch a file afterwards, run both again.
 
 PLAN (authoritative):
 ${PLAN}
 
-Report the absolute worktree path, the exact list of staged files (git diff --cached --name-only), the exact command of each test, the baseline/candidate exit codes, the linter and pre-commit exit codes (run after the last edit), and every deviation from the plan with its reason.`,
+Report the absolute worktree path, the exact list of staged files (git diff --cached --name-only), the exact command of each test, the baseline/candidate exit codes, the linter and pre-commit exit codes (run after the last edit), every deviation from the plan with its reason, and full_suite_queue = the tests with embedded mutants that the lot touched or gave new mutants to (empty otherwise).`,
   { label: `build:${LOT}`, phase: 'Build', model: 'sonnet', isolation: 'worktree', schema: {
     type: 'object',
     properties: {
@@ -316,8 +323,9 @@ Report the absolute worktree path, the exact list of staged files (git diff --ca
       precommit_rc: { type: 'integer' },
       gates_after_last_edit: { type: 'boolean' },
       deviations: { type: 'array', items: { type: 'string' } },
+      full_suite_queue: { type: 'array', items: { type: 'string' } },
     },
-    required: ['worktree', 'staged', 'benches', 'lint_rc', 'precommit_rc', 'gates_after_last_edit', 'deviations'],
+    required: ['worktree', 'staged', 'benches', 'lint_rc', 'precommit_rc', 'gates_after_last_edit', 'deviations', 'full_suite_queue'],
   } })
 if (!build) return { triage, build: null, error: 'build agent died - nothing to verify' }
 log(`Build: ${build.worktree}; ${build.staged.length} file(s); pre-commit rc=${build.precommit_rc}; gates after last edit: ${build.gates_after_last_edit}`)
@@ -335,6 +343,7 @@ const FINDINGS = {
   properties: {
     checks_run: { type: 'array', items: { type: 'string' } },
     preexisting_red: { type: 'array', items: { type: 'string' } },
+    full_suite_queue: { type: 'array', items: { type: 'string' } },
     findings: { type: 'array', items: { type: 'object', properties: {
       kind: { type: 'string', enum: ['mutation', 'lecture', 'decision'] },
       severity: { type: 'string', enum: ['blocking', 'should-fix', 'nit'] },
@@ -343,7 +352,7 @@ const FINDINGS = {
       check: { type: 'string' },
     }, required: ['kind', 'severity', 'file', 'claim', 'evidence'] } },
   },
-  required: ['checks_run', 'findings'],
+  required: ['checks_run', 'findings', 'full_suite_queue'],
 }
 const KINDS = `FINDING TYPE (the REQUIRED field \`kind\`):
 - mutation: a defect of BEHAVIOUR (the test stays green although a rule is violated). \`evidence\` MUST hold a REPLAYABLE script: the exact sed/patch command applied to a copy, the test command (through \`${TEST_WRAPPER} run -- ...\`) and the expected rc. Without a script the finding is reclassified as a lecture (text) or marked no_script.
@@ -364,8 +373,8 @@ const VERIFIERS = [{ key: 'mutation', prompt: `${COMMON}
 
 Angle: MUTATION. A green test proves nothing until it has seen the defect it guards go red.
 ${BUDGET_V}
-Step charged with the FULL SUITE: YOU, once, on the candidate as you receive it (if a fix round follows, the re-check runs its own on the final code). Your full suite is launched with BENCH_FULL_SUITE=1 (e.g. \`${TEST_WRAPPER} start --timeout 3600 -- env BENCH_FULL_SUITE=1 <test cmd>\`); without it an embedding test refuses (rc 2).
-1. Re-run each test yourself IN FAST MODE against origin/main and against the candidate; confirm the announced exit codes. Then start the full suite of the lot's tests ONCE on the candidate, detached, and craft your mutants while it runs; its failures are findings (including "needle present 0 times").
+You run NO full suite: full_suite_queue = the tests with embedded mutants the lot touched or gave new mutants to.
+1. Re-run each test yourself IN FAST MODE against origin/main and against the candidate; confirm the announced exit codes. A needle of an existing mutant that is present 0 times, or more than once, in the candidate is a finding.
 2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes - and re-run the test on it in child mode (the test on your mutated copy, without its own embedded mutants; never the full suite). Aim for 4 to 8 targeted mutations, not noise. A test that is red the same way on origin/main goes in preexisting_red, not in findings; a real regression is a finding.
 3. Any mutation that leaves the test green is a finding (should-fix; blocking if it is the original defect), with the exact mutation (sed or diff) and the output.
 4. Also read the test: tautologies, an empty set compared to an empty set, inclusion checked in one direction only, a missing function that is a fatal error instead of a failure.` }]
@@ -400,7 +409,7 @@ Return the structured result:
 - missed_by_builder: what the builder had missed (absent from its deviations) - that is the measure of what the workflow reported;
 - report: short text for the orchestrator: verdict, confirmed findings (file:line + proposed fix), refuted ones, what the builder missed; if gates_after_last_edit is false, say so first. End the report with this list, unchanged except steps 2 and 6:
 1. read git diff origin/main in the worktree yourself;
-2. RESIDUAL fixes only (the automatic fix round handles only the BLOCKING findings; the others are in to_triage, to fix or to set aside in one line - see fix / recheck in the result); re-run tests IN FAST MODE, linters and the pre-commit hook AFTER the last edit (the full suite only if the code changed since the last green full suite, once);
+2. RESIDUAL fixes only (the automatic fix round handles only the BLOCKING findings; the others are in to_triage, to fix or to set aside in one line - see fix / recheck in the result); re-run tests IN FAST MODE, linters and the pre-commit hook AFTER the last edit (never the full suite: put full_suite_queue in your queue, and play the touched tests before a deploy);
 3. commit the exact files in the worktree, rebase on origin/main, push (exit codes read outside pipes);
 4. deploy or apply migrations only per the project's own procedure;
 5. close the claim;
@@ -460,9 +469,8 @@ if (!fp.run) {
 - BEFORE any edit run: cd "${WT}" && test "$(git rev-parse --show-toplevel)" = "${WT}"; echo rc=$?  If rc is not 0, edit NOTHING, set toplevel_ok=false and a non-empty error.
 - Right after that guard, BEFORE any edit: cd "${WT}" && git write-tree > f 2>&1; echo rc=$?  and report the hash read from f as tree_before.
 - Modify only these files: ${JSON.stringify(ALLOWED)} = the files the build staged, plus the test files a confirmed finding NAMES (a neighbouring test the lot broke, or that the finding targets: you MAY fix it, then git add that exact file). Any other test file stays forbidden. Create no new file.
-- Fix each confirmed finding below. By kind: mutation => the exact mutation is in evidence, your fix must make the test go RED under it (a no_script finding: build the mutation first, add the assertion that turns it red); lecture => the check command must prove the fix (e.g. a grep -c that returns 0). Decision findings are NOT passed to you. A finding you cannot fix goes in not_fixed with the reason. You NEVER run the full suite of a test that embeds mutants (the re-check runs it once on your final code).
+- Fix each confirmed finding below. By kind: mutation => the exact mutation is in evidence, your fix must make the test go RED under it (a no_script finding: build the mutation first, add the assertion that turns it red); lecture => the check command must prove the fix (e.g. a grep -c that returns 0). Decision findings are NOT passed to you. A finding you cannot fix goes in not_fixed with the reason. You NEVER run the full suite of a test that embeds mutants (it goes to the orchestrator's queue).
 ${BUDGET_V}
-- Step charged with the full suite: NOT YOU (the re-check runs it once on your final code). Never run the full suite of an embedding test.
 - AFTER your LAST edit, and not before: re-run EVERY test of this list IN FAST MODE (child mode, plus the mutants you add or that the finding targets, via the filter) against the candidate (exact commands): ${JSON.stringify(build.benches.map(b => b.cmd))}; run the project's linters on each touched file; stage the exact files (git add <files>, never a blanket add); run the project's pre-commit hook. Then report staged (git diff --cached --name-only, re-read after your last add) and tree_after (cd "${WT}" && git write-tree, run after that last add). Every exit code is read OUTSIDE a pipe (cmd > file 2>&1; echo "rc=$?").
 - Commit nothing, push nothing, deploy nothing, touch no shared database or remote host.
 
@@ -502,9 +510,9 @@ ${PLAN}`,
 Angle: RE-CHECK of the single fix round already applied in ${WT}. Fix report: ${JSON.stringify(fix)}
 Findings that were confirmed: ${JSON.stringify(fp.findings)}
 ${BUDGET_V}
-Step charged with the FULL SUITE: YOU, once, on the final code (the last of the whole lot). Launch it with BENCH_FULL_SUITE=1 (e.g. \`${TEST_WRAPPER} start --timeout 3600 -- env BENCH_FULL_SUITE=1 <test cmd>\`) at the beginning, then \`wait <id> --max 540\` (called again while rc 75; 124 = STUCK => full_suite_green=false and a named regression), and do step 1 while it runs.
+You run NO full suite: full_suite_queue = the tests with embedded mutants that the lot or the fix touched.
 1. For EACH finding the fix report lists as fixed, by its kind (copy the kind into the check): mutation => re-apply, in a COPY in your scratch directory, the original mutation taken from its evidence; the test in child mode must now go RED (mutation_red = true only if you saw it go red; a no_script finding: build the equivalent mutation and say so in evidence). lecture => replay the finding's \`check\` command on the fixed worktree: lecture_ok = true only if its output proves the fix (no mutation to play for text).
-2. The full suite started above, against the fixed candidate: a fix can regress another criterion. It is the ONLY full suite of this step. full_suite_green = NO REGRESSION against origin/main: a test red on the candidate is replayed on origin/main; red there in the same way (same failures) it does not count: list it in preexisting_red; otherwise (green on origin/main, or not measured) it is a regression: list it in regressions and set full_suite_green = false.
+2. Re-run the lot's tests IN FAST MODE (child mode, plus the mutants of the lot) against the fixed candidate: a fix can regress another criterion. no_regression = NO REGRESSION against origin/main: a test red on the candidate is replayed on origin/main; red there in the same way (same failures) it does not count: list it in preexisting_red; otherwise (green on origin/main, or not measured) it is a regression: list it in regressions and set no_regression = false.
 3. MEASURE the worktree, do not trust the fix report (every command starts with cd, exit codes read outside a pipe):
    - staged_measured = git -C "${WT}" diff --cached --name-only (index against the worktree HEAD, which is how the build listed its staged files; if HEAD is not origin/main use git -C "${WT}" diff --cached origin/main --name-only instead, and say which one you chose);
    - tree_measured = git -C "${WT}" write-tree;
@@ -513,14 +521,15 @@ Step charged with the FULL SUITE: YOU, once, on the final code (the last of the 
         type: 'object',
         properties: {
           checks: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, kind: { type: 'string', enum: ['mutation', 'lecture'] }, mutation_red: { type: 'boolean' }, lecture_ok: { type: 'boolean' }, evidence: { type: 'string' } }, required: ['claim', 'kind', 'evidence'] } },
-          full_suite_green: { type: 'boolean' },
+          no_regression: { type: 'boolean' },
+          full_suite_queue: { type: 'array', items: { type: 'string' } },
           preexisting_red: { type: 'array', items: { type: 'string' } },
           regressions: { type: 'array', items: { type: 'string' } },
           staged_measured: { type: 'array', items: { type: 'string' } },
           tree_measured: { type: 'string' },
           wt_changed: { type: 'boolean' },
         },
-        required: ['checks', 'full_suite_green', 'regressions', 'staged_measured', 'tree_measured', 'wt_changed'],
+        required: ['checks', 'no_regression', 'full_suite_queue', 'regressions', 'staged_measured', 'tree_measured', 'wt_changed'],
       } })
     if (recheck) {
       integrity = fixIntegrity(fix, recheck, ALLOWED)
@@ -530,13 +539,13 @@ Step charged with the FULL SUITE: YOU, once, on the final code (the last of the 
 }
 
 // Final verdict: 'ready' only when the synthesis was ready with nothing confirmed, or the fix round ran, nothing escalated,
-// nothing left unfixed, every confirmed finding judged on ITS OWN kind (judgeChecks), full suite free of regressions.
+// nothing left unfixed, every confirmed finding judged on ITS OWN kind (judgeChecks), tests free of regressions in fast mode.
 let final_verdict = 'needs_fixes'
 if (synthesis && synthesis.verdict === 'reject') final_verdict = 'reject'
 else if (synthesis && synthesis.verdict === 'ready' && synthesis.confirmed.length === 0) final_verdict = 'ready'
 else if (fp.run && !escalated && fix && recheck && fix.not_fixed.length === 0 &&
          fix.fixed.length > 0 && recheck.checks.length >= fix.fixed.length &&
-         judgeChecks(synthesis, recheck.checks) && recheck.full_suite_green &&
+         judgeChecks(synthesis, recheck.checks) && recheck.no_regression &&
          fix.gates_after_last_edit && integrity.length === 0) final_verdict = 'ready'
 log(`Final verdict: ${final_verdict}${escalated ? ' (fix escalated: ' + escalated + ')' : ''}`)
 

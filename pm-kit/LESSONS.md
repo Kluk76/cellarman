@@ -393,6 +393,9 @@ What held up:
   their mutants target a file of the lot. Tests without embedded mutants are
   fast: run them normally.
 
+**Superseded for the lot itself by L39 (0.5.8): no step of a lot runs the full suite any more; the
+touched suites go to a queue outside the lot.** The fast mode and the needle grep above still hold.
+
 The guarantee is unchanged: every mutant still runs against the final code,
 once. `skeleton/workflow-lot.example.js` carries this as one `BUDGET` text
 injected in the builder, verifier, fix and re-check prompts.
@@ -590,10 +593,10 @@ applies:
    mutants of the diff, the orchestrator reads the diff itself (a separate reviewer adds little),
    and a new reader is played once against the real production schema, read-only.
 3. Money, access, derived writers, migrations, a push to an external system, a file loaded
-   everywhere: the full lot, and the full suite once.
+   everywhere: the full lot; the full suites it touched go to a queue (L39).
 
 When in doubt between two levels, take the higher. Never split a level-3 subject to make it pass as
-level 2. The full suite runs once, on the final code (L24), never inside the build or the fix.
+level 2. No step of the lot runs a full suite (L39).
 
 ## L34. A test whose schema was typed by hand is green and wrong
 
@@ -659,3 +662,29 @@ verdict then says "green" about a world that no longer exists, and it says it in
 Key the cache on everything the measurement reads (HEAD, the working-tree status, the arguments, the
 versions of the tools it ran) and give the caller a way to force a fresh run for the changes git cannot
 see. Print the age of a reused result every time, so nobody mistakes it for a new measurement.
+
+## L39. Full suites leave the lot: one queue, played before a deploy and at night
+
+L24 allowed one full suite per lot, two after a fix round. On the origin project that was still too
+much: full suites were 2.6 % of the test runs and 34 % of the test time, on a machine several sessions
+share. They also measure something a change rarely touches: whether the test can still see every defect
+it was ever built for. Nobody needs that answer before each small change.
+
+What replaced it:
+
+- **No step of a lot runs a full suite**, the mutation verifier included. Fast mode (L24) and the needle
+  grep stay mandatory, so the mutants that concern the change are still played on the final code.
+- **The lot returns `full_suite_queue`**, the embedding tests it touched. The orchestrator puts them in
+  one durable queue, without duplicates, played one at a time, never in parallel.
+- **The queue is played twice a day at most**: before a deploy, only the tests the change touched; at
+  night, the queue and then every embedding test whose inputs changed since its last green run.
+- **The refusal is mechanical, in every language of the test base.** An embedding test started with
+  neither a child mode, nor a filter, nor the opt-in switch exits 2 in a second. A test whose documented
+  default command plays every mutant will be launched that way by the next agent that reads its header:
+  guarding the tests of one language only leaves that door open.
+- **The night job gets the interpreters the tests need.** A service manager starts with a bare `PATH`: four
+  tests were red or without verdict one night because `node` was installed per user. A red that comes
+  from the environment hides the real ones.
+
+What it costs: a needle broken by someone else's change, or a mutant that stopped being killed, is seen
+the next morning and not within the lot. Read the night's result at the start of a session.
