@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/) from 0.2.0 on.
 
+## [0.5.9] - 2026-12-21
+
+The example lot's single fix round is now bound to the CRITERION of the plan, not to severity alone, and an
+incomplete verification can no longer end 'ready'. `PROTOCOL.md` and the kernel do not change. To adopt:
+copy the new `skeleton/workflow-lot.example.js`.
+
+### Changed
+
+- `skeleton/workflow-lot.example.js`: the fix round now runs for a blocking finding (tests/ included) OR a
+  PROMOTED should-fix. The promotion is decided in JS (`promoted()`), never on the verifier's word: the
+  finding carries `plan_ref`, either `C<n>` (written in the plan, word boundary, upper-cased, on a staged
+  file or under tests/) or `trace` (kind `lecture`, claim about a message / trace / audit / journal / log,
+  on a staged code file that is not .md or .css). A `decision` is never promoted. A promoted finding that
+  is not fixed or not confirmed leaves the verdict 'needs_fixes'. The verifiers and the synthesis agent
+  both carry `plan_ref` in their schema and instructions; `rel()` also strips the absolute worktree prefix.
+
+### Fixed
+
+- `skeleton/workflow-lot.example.js`: a verifier that died (fewer reports than expected) could still end in
+  'ready' when the synthesis held nothing to fix. An incomplete verification is now ALWAYS 'needs_fixes',
+  even when the fix round succeeded.
+
 ## [0.5.8] - 2026-12-16
 
 The example lot no longer runs any full suite of a test that embeds its own mutants: it returns the list

@@ -688,3 +688,25 @@ What replaced it:
 
 What it costs: a needle broken by someone else's change, or a mutant that stopped being killed, is seen
 the next morning and not within the lot. Read the night's result at the start of a session.
+
+## L40. Bind the bounded fix round to the plan's criterion, never to severity
+
+L32 started the single fix round only on a blocking defect in the code. That removed the waste, but
+it created a gap: a finding tied to a criterion of the plan (a mutant of that criterion left alive, a
+wrong audit message) was graded should-fix, went to the triage list, and came back as a second round
+by hand. Two measurements on the origin project frame the choice:
+
+- fixing every should-fix cost 22.9 hours over 99 lots that had no blocking defect at all;
+- fixing only the blocking ones sent the criterion-linked findings to a second round outside the lot,
+  about 12 minutes per lot.
+
+What binds the two is the criterion, not the severity. The verifier gives each should-fix a `plan_ref`:
+`C<n>`, the criterion of the plan it violates, or `trace` for a wrong message or audit trace in code.
+The workflow then PROMOTES the finding in code, never on the verifier's word: `C<n>` must be written in
+the plan (word boundary, after upper-casing) and the file must belong to the build (or be a test);
+`trace` must be a text-kind finding about a message / trace / audit / journal / log, in a code file of
+the build (not documentation or CSS). A `decision` is never promoted. The round still runs once; a
+promoted finding that is not fixed or not confirmed keeps the verdict at "needs fixes".
+
+The same release closes a hole next to it: a verification that is incomplete (a verifier died) must
+never end "ready", even when the fix round succeeded, because what nobody checked is not green.

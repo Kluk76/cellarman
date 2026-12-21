@@ -12,8 +12,8 @@
 //   4. a second, read-only reviewer runs for every non-solo decision (about a minute; it
 //      found the silent defects a mutation cannot name)
 //   5. a synthesis re-checks every finding itself and returns a structured verdict
-//   6. ONE bounded fix round, started ONLY by a blocking defect in the code (the other findings
-//      are returned as `to_triage`): a Sonnet agent fixes the confirmed findings in the SAME
+//   6. ONE bounded fix round, started ONLY by a blocking defect or by a PROMOTED should-fix (one
+//      tied to a criterion of the plan, decided in JS; the other findings are returned as `to_triage`): a Sonnet agent fixes the confirmed findings in the SAME
 //      worktree, then a read-only agent re-applies each original mutation (it must now
 //      go red) and re-runs the lot's tests in fast mode. Never a second round;
 //      what is left comes back as needs_fixes. The workflow STOPS before any commit.
@@ -139,25 +139,42 @@ function reviewPlan(decision) {
 }
 
 // Pure decision: does the single fix round run? Only when a synthesis exists, it did not say 'reject',
-// and at least one confirmed finding is BLOCKING and touches something other than tests/ (ADJUST the
-// path pattern to your layout). Measured on a real project: the fix round ran in 97% of the lots, and
-// 99 of those had no blocking defect in the code at all (22.9 h of fix and re-check for nothing).
-// A round that does run handles ALL the blocking findings (tests included); a blocking finding that
-// is limited to tests/ leaves the verdict 'needs_fixes' and starts nothing.
-const isCodeBlocker = f => !!f && f.severity === 'blocking' && !/^(\.\/)?tests\//.test(String(f.file || ''))
+// and at least one confirmed finding is BLOCKING or PROMOTED. Measured on a real project: starting the
+// round for every finding ran it in 97% of the lots, and 99 of those had no blocking defect at all
+// (22.9 h of fix and re-check for nothing); but fixing only the blockings sent the findings tied to a
+// plan criterion into a second, manual round (about 12 min a lot). So the round is bound to the CRITERION
+// of the plan, never to the severity alone, and the promotion is decided HERE, never on the verifier's word.
+// A should-fix is promoted when it is not a `decision` and:
+//   - its `plan_ref` is `C<n>` and `C<n>` is written in the plan (word boundary, upper-cased), on a file
+//     the build staged or under tests/; or
+//   - its `plan_ref` is `trace`, its kind is `lecture`, its claim mentions a message / trace / audit /
+//     journal / log, on a staged code file that is not .md or .css.
+// A round that does run handles ALL the blocking and promoted findings (tests included). A blocking
+// finding limited to tests/ also starts the round. Whatever is not fixed or not confirmed keeps the
+// verdict 'needs_fixes'. ADJUST the extensions and the criterion pattern to your layout.
+// rel() strips a leading ./ and the absolute worktree prefix, so a verifier's path compares with `staged`.
+const rel = (x, b) => { const w = b && b.worktree ? String(b.worktree).replace(/\/+$/, '') + '/' : '', t = String(x || '').replace(/^\.\//, ''); return w && t.startsWith(w) ? t.slice(w.length) : t }
+function promoted(f, b) {
+  if (!f || f.severity !== 'should-fix' || f.kind === 'decision') return false
+  const p = rel(f.file, b), r = String(f.plan_ref || '').toUpperCase()
+  const inBuild = (Array.isArray(b && b.staged) ? b.staged : []).some(x => rel(x, b) === p) || TEST_DIR_RE.test(p)
+  if (/^C\d+$/.test(r)) return new RegExp(`\\b${r}\\b`).test(PLAN) && inBuild
+  return r === 'TRACE' && f.kind === 'lecture' && /\b(message|trace|audit|journal|log)/i.test(String(f.claim || '')) && inBuild && !/\.(md|css)$/i.test(p)
+}
 function fixPlan(synthesis) {
   const confirmed = synthesis && Array.isArray(synthesis.confirmed) ? synthesis.confirmed : []
-  const run = !!synthesis && synthesis.verdict !== 'reject' && confirmed.some(isCodeBlocker)
+  const run = !!synthesis && synthesis.verdict !== 'reject' && confirmed.some(f => f.severity === 'blocking' || f.promoted === true)
   return { run, findings: run ? confirmed : [] }
 }
 
-// Pure decision: set the NON-blocking findings aside (the `to_triage` list returned to the orchestrator:
-// no fixer, no effect on the verdict). The verdict becomes 'ready' only if it was 'needs_fixes' ONLY
-// because of them: a missing verifier or red build gates leave it unchanged.
+// Pure decision: set the findings that are neither blocking nor promoted aside (the `to_triage` list returned
+// to the orchestrator: no fixer, no effect on the verdict). The verdict becomes 'ready' only if it was
+// 'needs_fixes' ONLY because of them: a missing verifier (`incomplete`) or red build gates leave it unchanged.
 function deferMinor(synthesis, complete, build) {
   const all = synthesis && Array.isArray(synthesis.confirmed) ? synthesis.confirmed : []
   if (!synthesis || synthesis.verdict === 'reject') return { synthesis, minor: [] }
-  const confirmed = all.filter(f => f.severity === 'blocking'), minor = all.filter(f => f.severity !== 'blocking')
+  const hit = f => f.severity === 'blocking' || promoted(f, build)
+  const confirmed = all.filter(hit).map(f => f.severity === 'blocking' ? f : { ...f, promoted: true }), minor = all.filter(f => !hit(f))
   const gatesOk = !!build && build.gates_after_last_edit === true && build.precommit_rc === 0 && build.lint_rc === 0
   const ready = synthesis.verdict === 'needs_fixes' && confirmed.length === 0 && minor.length > 0 && complete === true && gatesOk
   return { synthesis: { ...synthesis, confirmed, verdict: ready ? 'ready' : synthesis.verdict }, minor }
@@ -212,10 +229,10 @@ function judgeChecks(synthesis, checks) {
   return checks.every((c, k) => used.has(k) || checkOk(c))
 }
 // Files the fix agent may touch: what the build staged, plus the test files a confirmed finding names.
-function allowedFiles(buildStaged, findings) {
+function allowedFiles(buildStaged, findings, build) {
   const set = new Set(Array.isArray(buildStaged) ? buildStaged : [])
   for (const f of (Array.isArray(findings) ? findings : [])) {
-    const p = String(f && f.file || '').replace(/^\.\//, '')
+    const p = rel(f && f.file, build)
     if (TEST_DIR_RE.test(p)) set.add(p)
   }
   return [...set]
@@ -349,7 +366,7 @@ const FINDINGS = {
       severity: { type: 'string', enum: ['blocking', 'should-fix', 'nit'] },
       file: { type: 'string' }, line: { type: 'integer' },
       claim: { type: 'string' }, evidence: { type: 'string' },
-      check: { type: 'string' },
+      check: { type: 'string' }, plan_ref: { type: 'string' },
     }, required: ['kind', 'severity', 'file', 'claim', 'evidence'] } },
   },
   required: ['checks_run', 'findings', 'full_suite_queue'],
@@ -358,7 +375,7 @@ const KINDS = `FINDING TYPE (the REQUIRED field \`kind\`):
 - mutation: a defect of BEHAVIOUR (the test stays green although a rule is violated). \`evidence\` MUST hold a REPLAYABLE script: the exact sed/patch command applied to a copy, the test command (through \`${TEST_WRAPPER} run -- ...\`) and the expected rc. Without a script the finding is reclassified as a lecture (text) or marked no_script.
 - lecture: text, comment, docblock, label, doc, CSS, punctuation, meta - NO playable mutation. \`evidence\` MUST hold a grep / sed -n command whose output proves the defect, and \`check\` the command that will prove the fix.
 - decision: a CHOICE that is not the builder's (outside the plan, a product decision). It does NOT go to the fixer; it goes back to the orchestrator and does not fail the verdict.
-SEVERITY (only a blocking finding is fixed automatically; the others are listed for the orchestrator): blocking = a defect of BEHAVIOUR in the delivered code (money, access, lost data, fatal error, a plan criterion not met, a regression), with \`file\` = the code file at fault; should-fix = a gap in a test, text, robustness with no visible effect; nit = the rest. Do not inflate a should-fix; do not play down a defect a user or the accountant would see.
+SEVERITY (fixed automatically: a blocking finding, or a should-fix with a plan_ref; the others are listed for the orchestrator): blocking = a defect of BEHAVIOUR in the delivered code (money, access, lost data, fatal error, a plan criterion not met, a regression), with \`file\` = the code file at fault; should-fix = a gap in a test, text, robustness with no visible effect, with `plan_ref` = `C<n>` of the plan criterion it violates (as written in the plan) or `trace` (a wrong message / audit trace, in a code file), otherwise leave plan_ref absent; nit = the rest. Do not inflate a should-fix; do not play down a defect a user or the accountant would see.
 Never call a defect on a comment or a label a "mutation": none can be played, the judge is the grep.`
 const COMMON = `You are an INDEPENDENT, READ-ONLY verifier of a lot built by another agent in the worktree ${build.worktree}. Always compare to origin/main. You modify no file of the worktree or of the main repository: copies and scripts go in your scratch directory. No access to shared databases or remote hosts. Exit codes are read outside pipes. You do NOT run the project's pre-commit hook: the builder and the fix agent run it after their last edit, and git runs it again at the real commit. Do not trust the builder's report; measure. A finding is a proof (command + output, or file:line). If everything holds, return no findings and the list of checks you ran.
 
@@ -376,7 +393,7 @@ ${BUDGET_V}
 You run NO full suite: full_suite_queue = the tests with embedded mutants the lot touched or gave new mutants to.
 1. Re-run each test yourself IN FAST MODE against origin/main and against the candidate; confirm the announced exit codes. A needle of an existing mutant that is present 0 times, or more than once, in the candidate is a finding.
 2. For EACH criterion of the plan and each behaviour rule of the added code, make in your scratch directory a MUTATED COPY of the candidate that violates that rule - first the original defect the lot fixes - and re-run the test on it in child mode (the test on your mutated copy, without its own embedded mutants; never the full suite). Aim for 4 to 8 targeted mutations, not noise. A test that is red the same way on origin/main goes in preexisting_red, not in findings; a real regression is a finding.
-3. Any mutation that leaves the test green is a finding (should-fix; blocking if it is the original defect), with the exact mutation (sed or diff) and the output.
+3. Any mutation that leaves the test green is a finding (should-fix with the `plan_ref` C<n> of the violated criterion; blocking if it is the original defect), with the exact mutation (sed or diff) and the output.
 4. Also read the test: tautologies, an empty set compared to an empty set, inclusion checked in one direction only, a missing function that is a fatal error instead of a failure.` }]
 
 if (plan.keys.includes('review')) VERIFIERS.push({ key: 'review', prompt: `${COMMON}
@@ -401,15 +418,15 @@ let synthesis = await agent(
 Builder: ${JSON.stringify(build, null, 2)}
 Verifiers: ${JSON.stringify(reviews, null, 2)}
 
-De-duplicate. Re-verify YOURSELF each blocking / should-fix finding in ${build.worktree} (one command is enough): confirmed / refuted.
+De-duplicate (keep a `plan_ref` when merging). Re-verify YOURSELF each blocking / should-fix finding in ${build.worktree} (one command is enough): confirmed / refuted.
 Return the structured result:
 - verdict: 'ready' (nothing to fix) | 'needs_fixes' | 'reject';
-- confirmed: each re-checked finding with kind (mutation | lecture | decision, kept from the verifier), severity (blocking | should-fix), file, line if known, claim, evidence, fix, and check for a lecture. For kind mutation, evidence MUST contain the exact mutation (sed command or diff) so it can be re-applied later; for kind lecture, the grep/sed -n command and its output, and check = the command that will prove the fix; a decision stays a decision (it will not go to the fixer);
+- confirmed: each re-checked finding with kind (mutation | lecture | decision, kept from the verifier), severity (blocking | should-fix), file, line if known, plan_ref if the verifier gave one (kept as is), claim, evidence, fix, and check for a lecture. For kind mutation, evidence MUST contain the exact mutation (sed command or diff) so it can be re-applied later; for kind lecture, the grep/sed -n command and its output, and check = the command that will prove the fix; a decision stays a decision (it will not go to the fixer);
 - refuted: one line each;
 - missed_by_builder: what the builder had missed (absent from its deviations) - that is the measure of what the workflow reported;
 - report: short text for the orchestrator: verdict, confirmed findings (file:line + proposed fix), refuted ones, what the builder missed; if gates_after_last_edit is false, say so first. End the report with this list, unchanged except steps 2 and 6:
 1. read git diff origin/main in the worktree yourself;
-2. RESIDUAL fixes only (the automatic fix round handles only the BLOCKING findings; the others are in to_triage, to fix or to set aside in one line - see fix / recheck in the result); re-run tests IN FAST MODE, linters and the pre-commit hook AFTER the last edit (never the full suite: put full_suite_queue in your queue, and play the touched tests before a deploy);
+2. RESIDUAL fixes only (the automatic fix round handles only the BLOCKING and promoted findings; the others are in to_triage, to fix or to set aside in one line - see fix / recheck in the result); re-run tests IN FAST MODE, linters and the pre-commit hook AFTER the last edit (never the full suite: put full_suite_queue in your queue, and play the touched tests before a deploy);
 3. commit the exact files in the worktree, rebase on origin/main, push (exit codes read outside pipes);
 4. deploy or apply migrations only per the project's own procedure;
 5. close the claim;
@@ -423,7 +440,7 @@ Return the structured result:
         severity: { type: 'string', enum: ['blocking', 'should-fix'] },
         file: { type: 'string' }, line: { type: 'integer' },
         claim: { type: 'string' }, evidence: { type: 'string' }, fix: { type: 'string' },
-        check: { type: 'string' },
+        check: { type: 'string' }, plan_ref: { type: 'string' },
       }, required: ['kind', 'severity', 'file', 'claim', 'evidence', 'fix'] } },
       refuted: { type: 'array', items: { type: 'string' } },
       missed_by_builder: { type: 'array', items: { type: 'string' } },
@@ -442,11 +459,13 @@ if (synthesis) {
   if (decisions.length) log(`Decisions for the orchestrator (not sent to the fixer, no effect on the verdict): ${decisions.length}`)
 }
 
-// Non-blocking findings: listed for the orchestrator, never sent to the fixer.
-const dm = deferMinor(synthesis, reviews.length >= plan.keys.length, build)
+// Findings neither blocking nor promoted: listed for the orchestrator, never sent to the fixer.
+const incomplete = reviews.length < plan.keys.length
+if (incomplete) log(`Verification INCOMPLETE: ${reviews.length}/${plan.keys.length} report(s), a verifier died: the verdict cannot be 'ready'`)
+const dm = deferMinor(synthesis, !incomplete, build)
 synthesis = dm.synthesis
 const minor = dm.minor
-if (minor.length) log(`To triage by the orchestrator (non-blocking, not sent to the fixer, no effect on the verdict): ${minor.length}`)
+if (minor.length) log(`To triage by the orchestrator (not blocking, not promoted, not sent to the fixer, no effect on the verdict): ${minor.length}`)
 
 // One bounded fix round. It never runs twice: whatever is left goes back as needs_fixes.
 const fp = fixPlan(synthesis)
@@ -455,11 +474,11 @@ let recheck = null
 let escalated = null
 let integrity = []
 if (!fp.run) {
-  log(`Fix: not run (${!synthesis ? 'no synthesis' : synthesis.verdict === 'reject' ? 'verdict reject' : synthesis.confirmed.length ? 'blocking finding(s) limited to tests/: verdict needs_fixes, for the orchestrator to handle' : '0 blocking finding confirmed'})`)
+  log(`Fix: not run (${!synthesis ? 'no synthesis' : synthesis.verdict === 'reject' ? 'verdict reject' : '0 blocking or promoted finding confirmed'})`)
 } else {
   phase('Fix')
   const WT = build.worktree
-  const ALLOWED = allowedFiles(build.staged, fp.findings)
+  const ALLOWED = allowedFiles(build.staged, fp.findings, build)
   log(`Fix: one Sonnet round on ${fp.findings.length} confirmed finding(s) in ${WT}`)
   // No isolation here: isolation 'worktree' would create a NEW worktree. The agent works
   // in the build worktree by absolute path, so the guard below is a hard one.
@@ -540,8 +559,10 @@ You run NO full suite: full_suite_queue = the tests with embedded mutants that t
 
 // Final verdict: 'ready' only when the synthesis was ready with nothing confirmed, or the fix round ran, nothing escalated,
 // nothing left unfixed, every confirmed finding judged on ITS OWN kind (judgeChecks), tests free of regressions in fast mode.
+// An incomplete verification (a verifier died) is ALWAYS 'needs_fixes', even when the fix round succeeded.
 let final_verdict = 'needs_fixes'
-if (synthesis && synthesis.verdict === 'reject') final_verdict = 'reject'
+if (incomplete) final_verdict = 'needs_fixes'
+else if (synthesis && synthesis.verdict === 'reject') final_verdict = 'reject'
 else if (synthesis && synthesis.verdict === 'ready' && synthesis.confirmed.length === 0) final_verdict = 'ready'
 else if (fp.run && !escalated && fix && recheck && fix.not_fixed.length === 0 &&
          fix.fixed.length > 0 && recheck.checks.length >= fix.fixed.length &&
